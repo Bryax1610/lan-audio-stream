@@ -18,6 +18,7 @@ android-app/app/build/
 *.aab
 *.keystore
 *.jks
+android-app/keystore.properties
 
 # OS
 .DS_Store

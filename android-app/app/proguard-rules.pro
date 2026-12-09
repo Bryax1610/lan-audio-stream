@@ -1,0 +1,2 @@
+-keep class com.lanaudio.stream.** { *; }
+-dontwarn org.json.**
