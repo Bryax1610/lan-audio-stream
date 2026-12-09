@@ -4,8 +4,7 @@ pc-server/.venv/
 *.py[cod]
 *.egg-info/
 dist/
-dist-gui/
-dist-v2/
+dist-*/
 build/
 *.spec
 
