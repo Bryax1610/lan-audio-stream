@@ -6,19 +6,24 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.LoudnessEnhancer
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.Process
+import android.service.quicksettings.TileService
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +49,7 @@ data class StreamState(
     val port: Int = AudioProtocol.DEFAULT_PORT,
     val enableSpeaker: Boolean = true,
     val enableMic: Boolean = false,
+    val bufferMultiplier: Int = 2,
     val sampleRate: Int = 0,
     val channels: Int = 0,
     val packetsReceived: Long = 0,
@@ -58,11 +64,14 @@ class AudioStreamService : Service() {
         const val ACTION_START = "com.lanaudio.stream.ACTION_START"
         const val ACTION_STOP = "com.lanaudio.stream.ACTION_STOP"
         const val ACTION_SET_VOLUME = "com.lanaudio.stream.ACTION_SET_VOLUME"
+        const val ACTION_SET_LOUDNESS = "com.lanaudio.stream.ACTION_SET_LOUDNESS"
         const val EXTRA_HOST = "extra_host"
         const val EXTRA_PORT = "extra_port"
         const val EXTRA_ENABLE_SPEAKER = "extra_enable_speaker"
         const val EXTRA_ENABLE_MIC = "extra_enable_mic"
+        const val EXTRA_BUFFER_MULTIPLIER = "extra_buffer_multiplier"
         const val EXTRA_VOLUME = "extra_volume"
+        const val EXTRA_LOUDNESS_MB = "extra_loudness_mb"
 
         private const val CHANNEL_ID = "lan_audio_playback"
         private const val NOTIFICATION_ID = 1001
@@ -73,6 +82,10 @@ class AudioStreamService : Service() {
         @Volatile
         var currentVolume: Float = 1.0f
             private set
+
+        @Volatile
+        var currentLoudnessMb: Int = 0
+            private set
     }
 
     private val running = AtomicBoolean(false)
@@ -81,15 +94,40 @@ class AudioStreamService : Service() {
     private var heartbeatThread: Thread? = null
     private var udpSocket: DatagramSocket? = null
     private val audioTrackRef = AtomicReference<AudioTrack?>(null)
+    private val loudnessRef = AtomicReference<LoudnessEnhancer?>(null)
     private val audioRecordRef = AtomicReference<AudioRecord?>(null)
     private val micSentCounter = AtomicLong(0L)
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    @Volatile
+    private var focusGainFactor: Float = 1.0f
+
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                focusGainFactor = 1.0f
+                applyEffectiveVolume()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                focusGainFactor = 0.25f
+                applyEffectiveVolume()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                focusGainFactor = 0.0f
+                applyEffectiveVolume()
+            }
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         createNotificationChannel()
     }
 
@@ -100,14 +138,18 @@ class AudioStreamService : Service() {
                 val port = intent.getIntExtra(EXTRA_PORT, AudioProtocol.DEFAULT_PORT)
                 val enableSpeaker = intent.getBooleanExtra(EXTRA_ENABLE_SPEAKER, true)
                 val enableMic = intent.getBooleanExtra(EXTRA_ENABLE_MIC, false)
+                val bufferMult = intent.getIntExtra(EXTRA_BUFFER_MULTIPLIER, 2).coerceIn(1, 4)
                 if (host.isNotEmpty() && (enableSpeaker || enableMic)) {
-                    startStreaming(host, port, enableSpeaker, enableMic)
+                    startStreaming(host, port, enableSpeaker, enableMic, bufferMult)
                 }
             }
             ACTION_SET_VOLUME -> {
-                val vol = intent.getFloatExtra(EXTRA_VOLUME, 1.0f).coerceIn(0f, 1f)
-                currentVolume = vol
-                audioTrackRef.get()?.setVolume(vol)
+                currentVolume = intent.getFloatExtra(EXTRA_VOLUME, 1.0f).coerceIn(0f, 1f)
+                applyEffectiveVolume()
+            }
+            ACTION_SET_LOUDNESS -> {
+                currentLoudnessMb = intent.getIntExtra(EXTRA_LOUDNESS_MB, 0).coerceIn(0, 3000)
+                applyLoudnessEnhancer()
             }
             ACTION_STOP -> {
                 stopStreaming()
@@ -122,7 +164,63 @@ class AudioStreamService : Service() {
         super.onDestroy()
     }
 
-    private fun startStreaming(host: String, port: Int, enableSpeaker: Boolean, enableMic: Boolean) {
+    private fun applyEffectiveVolume() {
+        audioTrackRef.get()?.setVolume((currentVolume * focusGainFactor).coerceIn(0f, 1f))
+    }
+
+    private fun applyLoudnessEnhancer() {
+        val enhancer = loudnessRef.get() ?: return
+        try {
+            enhancer.setTargetGain(currentLoudnessMb)
+            enhancer.enabled = currentLoudnessMb > 0
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun refreshQuickSettingsTile() {
+        try {
+            TileService.requestListeningState(
+                this,
+                ComponentName(this, QsTileService::class.java)
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun requestAudioFocus() {
+        focusGainFactor = 1.0f
+        val am = audioManager ?: return
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attrs)
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(focusChangeListener)
+            .build()
+        audioFocusRequest = req
+        am.requestAudioFocus(req)
+    }
+
+    private fun abandonAudioFocus() {
+        audioFocusRequest?.let { req ->
+            try {
+                audioManager?.abandonAudioFocusRequest(req)
+            } catch (_: Exception) {
+            }
+        }
+        audioFocusRequest = null
+        focusGainFactor = 1.0f
+    }
+
+    private fun startStreaming(
+        host: String,
+        port: Int,
+        enableSpeaker: Boolean,
+        enableMic: Boolean,
+        bufferMultiplier: Int
+    ) {
         stopStreaming()
 
         running.set(true)
@@ -132,8 +230,10 @@ class AudioStreamService : Service() {
             host = host,
             port = port,
             enableSpeaker = enableSpeaker,
-            enableMic = enableMic
+            enableMic = enableMic,
+            bufferMultiplier = bufferMultiplier
         )
+        refreshQuickSettingsTile()
 
         val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             var type = 0
@@ -159,10 +259,13 @@ class AudioStreamService : Service() {
             fgType
         )
         acquireLocks()
+        if (enableSpeaker) {
+            requestAudioFocus()
+        }
 
         receiverThread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
-            runSession(host, port, enableSpeaker, enableMic, modeLabel)
+            runSession(host, port, enableSpeaker, enableMic, bufferMultiplier, modeLabel)
         }, "LanAudioSession").apply { start() }
     }
 
@@ -202,9 +305,11 @@ class AudioStreamService : Service() {
 
         releaseAudioRecord()
         releaseAudioTrack()
+        abandonAudioFocus()
         releaseLocks()
 
         _state.value = StreamState(status = ConnectionStatus.DISCONNECTED)
+        refreshQuickSettingsTile()
     }
 
     private fun runSession(
@@ -212,6 +317,7 @@ class AudioStreamService : Service() {
         port: Int,
         enableSpeaker: Boolean,
         enableMic: Boolean,
+        bufferMultiplier: Int,
         modeLabel: String
     ) {
         try {
@@ -228,7 +334,7 @@ class AudioStreamService : Service() {
                 else -> "RX"
             }
 
-            // Hilo de heartbeat: envia HELLO:<modelo>:<modo> cada 2 segundos
+            // Hilo de heartbeat: mantiene la conexion viva y reconecta automaticamente si el Wi-Fi parpadea
             heartbeatThread = Thread({
                 val helloBytes = "HELLO:${Build.MODEL}:$modeCode".toByteArray(Charsets.UTF_8)
                 while (running.get() && !socket.isClosed) {
@@ -238,11 +344,15 @@ class AudioStreamService : Service() {
                     } catch (_: InterruptedException) {
                         break
                     } catch (_: Exception) {
+                        try {
+                            Thread.sleep(2000)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
                     }
                 }
             }, "LanAudioHeartbeat").apply { start() }
 
-            // Hilo de captura del microfono (Telefono -> PC)
             if (enableMic) {
                 micThread = Thread({
                     Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
@@ -250,7 +360,6 @@ class AudioStreamService : Service() {
                 }, "LanAudioMicTx").apply { start() }
             }
 
-            // Bucle de recepcion (ACK de control y paquetes LANA de PC -> Telefono)
             val buffer = ByteArray(4096)
             var currentRate = 0
             var currentChannels = 0
@@ -258,14 +367,15 @@ class AudioStreamService : Service() {
             var packetsReceived = 0L
             var packetsLost = 0L
             var lastUiUpdate = 0L
+            var lastPacketMs = 0L
             var isConnected = false
 
             while (running.get() && !socket.isClosed) {
                 try {
                     val packet = DatagramPacket(buffer, buffer.size)
                     socket.receive(packet)
+                    lastPacketMs = System.currentTimeMillis()
 
-                    // Verificar si es respuesta ACK del servidor
                     if (packet.length >= 3 &&
                         packet.data[0] == 'A'.code.toByte() &&
                         packet.data[1] == 'C'.code.toByte() &&
@@ -274,6 +384,7 @@ class AudioStreamService : Service() {
                         if (!isConnected) {
                             isConnected = true
                             updateNotification("Conectado a $host ($modeLabel)")
+                            refreshQuickSettingsTile()
                         }
                     } else if (enableSpeaker) {
                         val header = AudioProtocol.parseSpeakerHeader(packet.data, packet.length)
@@ -281,11 +392,12 @@ class AudioStreamService : Service() {
                             if (!isConnected) {
                                 isConnected = true
                                 updateNotification("Conectado a $host ($modeLabel)")
+                                refreshQuickSettingsTile()
                             }
                             if (header.sampleRate != currentRate || header.channels != currentChannels) {
                                 currentRate = header.sampleRate
                                 currentChannels = header.channels
-                                initAudioTrack(currentRate, currentChannels)
+                                initAudioTrack(currentRate, currentChannels, bufferMultiplier)
                             }
                             if (expectedSeq >= 0 && header.sequence > expectedSeq) {
                                 val gap = header.sequence - expectedSeq
@@ -306,27 +418,40 @@ class AudioStreamService : Service() {
                         }
                     }
                 } catch (_: SocketTimeoutException) {
-                    // Timeout normal para refrescar estadisticas aunque solo este activo el microfono
+                    // Si pasan 6 segundos sin respuesta, pasamos a estado "Reconectando"
+                    val now = System.currentTimeMillis()
+                    if (isConnected && lastPacketMs > 0 && now - lastPacketMs > 6000L) {
+                        isConnected = false
+                        updateNotification("Reconectando con $host…")
+                        refreshQuickSettingsTile()
+                    }
+                } catch (_: Exception) {
+                    if (running.get()) {
+                        try {
+                            Thread.sleep(500)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
                 }
 
                 val now = System.currentTimeMillis()
                 if (now - lastUiUpdate >= 400L) {
                     lastUiUpdate = now
                     val sent = micSentCounter.get()
-                    if (isConnected || sent > 0) {
-                        _state.value = StreamState(
-                            status = if (isConnected) ConnectionStatus.CONNECTED else ConnectionStatus.CONNECTING,
-                            host = host,
-                            port = port,
-                            enableSpeaker = enableSpeaker,
-                            enableMic = enableMic,
-                            sampleRate = if (currentRate > 0) currentRate else AudioProtocol.MIC_SAMPLE_RATE,
-                            channels = if (currentChannels > 0) currentChannels else AudioProtocol.MIC_CHANNELS,
-                            packetsReceived = packetsReceived,
-                            packetsLost = packetsLost,
-                            micPacketsSent = sent
-                        )
-                    }
+                    _state.value = StreamState(
+                        status = if (isConnected) ConnectionStatus.CONNECTED else ConnectionStatus.CONNECTING,
+                        host = host,
+                        port = port,
+                        enableSpeaker = enableSpeaker,
+                        enableMic = enableMic,
+                        bufferMultiplier = bufferMultiplier,
+                        sampleRate = if (currentRate > 0) currentRate else AudioProtocol.MIC_SAMPLE_RATE,
+                        channels = if (currentChannels > 0) currentChannels else AudioProtocol.MIC_CHANNELS,
+                        packetsReceived = packetsReceived,
+                        packetsLost = packetsLost,
+                        micPacketsSent = sent
+                    )
                 }
             }
         } catch (e: Exception) {
@@ -335,6 +460,7 @@ class AudioStreamService : Service() {
                     status = ConnectionStatus.DISCONNECTED,
                     errorMessage = "Error de red: ${e.localizedMessage ?: e.javaClass.simpleName}"
                 )
+                refreshQuickSettingsTile()
                 stopSelf()
             }
         } finally {
@@ -349,7 +475,6 @@ class AudioStreamService : Service() {
         val channelConfig = AudioFormat.CHANNEL_IN_MONO
         val encoding = AudioFormat.ENCODING_PCM_16BIT
 
-        // 10 ms por paquete a 48 kHz mono 16-bit = 480 muestras = 960 bytes
         val chunkBytes = (sampleRate / 100) * 2
         val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, encoding)
             .coerceAtLeast(chunkBytes * 4)
@@ -392,14 +517,17 @@ class AudioStreamService : Service() {
                         bitsPerSample = AudioProtocol.MIC_BITS
                     )
                     seq = (seq + 1) and 0xFFFFFFFFL
-                    val udpPacket = DatagramPacket(
-                        packetBuf,
-                        AudioProtocol.HEADER_SIZE + bytesRead,
-                        serverAddress,
-                        port
-                    )
-                    socket.send(udpPacket)
-                    micSentCounter.incrementAndGet()
+                    try {
+                        val udpPacket = DatagramPacket(
+                            packetBuf,
+                            AudioProtocol.HEADER_SIZE + bytesRead,
+                            serverAddress,
+                            port
+                        )
+                        socket.send(udpPacket)
+                        micSentCounter.incrementAndGet()
+                    } catch (_: Exception) {
+                    }
                 }
             }
         } catch (_: Exception) {
@@ -408,7 +536,7 @@ class AudioStreamService : Service() {
         }
     }
 
-    private fun initAudioTrack(sampleRate: Int, channels: Int) {
+    private fun initAudioTrack(sampleRate: Int, channels: Int, bufferMultiplier: Int) {
         releaseAudioTrack()
 
         val channelMask = if (channels <= 1) {
@@ -434,20 +562,41 @@ class AudioStreamService : Service() {
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .build()
 
+        val perfMode = if (bufferMultiplier <= 2) {
+            AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
+        } else {
+            AudioTrack.PERFORMANCE_MODE_NONE
+        }
+
         val track = AudioTrack.Builder()
             .setAudioAttributes(audioAttributes)
             .setAudioFormat(audioFormat)
-            .setBufferSizeInBytes(minBuf * 2)
+            .setBufferSizeInBytes(minBuf * bufferMultiplier.coerceIn(1, 4))
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            .setPerformanceMode(perfMode)
             .build()
 
-        track.setVolume(currentVolume)
-        track.play()
         audioTrackRef.set(track)
+        applyEffectiveVolume()
+
+        try {
+            val enhancer = LoudnessEnhancer(track.audioSessionId)
+            loudnessRef.set(enhancer)
+            applyLoudnessEnhancer()
+        } catch (_: Exception) {
+        }
+
+        track.play()
     }
 
     private fun releaseAudioTrack() {
+        loudnessRef.getAndSet(null)?.let { enhancer ->
+            try {
+                enhancer.enabled = false
+                enhancer.release()
+            } catch (_: Exception) {
+            }
+        }
         audioTrackRef.getAndSet(null)?.let { track ->
             try {
                 track.pause()

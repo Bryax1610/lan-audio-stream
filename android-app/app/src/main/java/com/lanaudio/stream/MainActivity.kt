@@ -1,11 +1,15 @@
 package com.lanaudio.stream
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,10 +32,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var pendingConnectAfterMicPermission = false
+    private var latestReleaseUrl: String? = null
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* Continuamos independientemente del resultado */ }
+    ) { }
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -54,6 +59,8 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        binding.tvTitle.text = "${getString(R.string.app_name)} v${BuildConfig.VERSION_NAME}"
+
         requestNotificationPermissionIfNeeded()
 
         binding.etIp.setText(prefs.getString("last_ip", ""))
@@ -61,6 +68,18 @@ class MainActivity : AppCompatActivity() {
         binding.switchSpeaker.isChecked = prefs.getBoolean("enable_speaker", true)
         binding.switchMic.isChecked = prefs.getBoolean("enable_mic", true)
         binding.sliderVolume.value = AudioStreamService.currentVolume
+
+        val savedLoudness = prefs.getInt("loudness_mb", AudioStreamService.currentLoudnessMb)
+        binding.sliderLoudness.value = savedLoudness.toFloat().coerceIn(0f, 3000f)
+        updateLoudnessLabel(savedLoudness)
+
+        val savedBuf = prefs.getInt("buffer_multiplier", 2)
+        val checkedBufId = when (savedBuf) {
+            1 -> R.id.btnBufLow
+            4 -> R.id.btnBufStable
+            else -> R.id.btnBufNormal
+        }
+        binding.toggleBuffer.check(checkedBufId)
 
         binding.btnToggleConnect.setOnClickListener {
             val current = AudioStreamService.state.value.status
@@ -87,6 +106,43 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.sliderLoudness.addOnChangeListener { _, value, _ ->
+            val mb = value.toInt()
+            updateLoudnessLabel(mb)
+            prefs.edit().putInt("loudness_mb", mb).apply()
+            val intent = Intent(this, AudioStreamService::class.java).apply {
+                action = AudioStreamService.ACTION_SET_LOUDNESS
+                putExtra(AudioStreamService.EXTRA_LOUDNESS_MB, mb)
+            }
+            if (AudioStreamService.state.value.status != ConnectionStatus.DISCONNECTED) {
+                startService(intent)
+            }
+        }
+
+        binding.toggleBuffer.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val mult = when (checkedId) {
+                R.id.btnBufLow -> 1
+                R.id.btnBufStable -> 4
+                else -> 2
+            }
+            prefs.edit().putInt("buffer_multiplier", mult).apply()
+        }
+
+        binding.btnBattery.setOnClickListener {
+            openBatteryOptimizationSettings()
+        }
+
+        binding.btnCheckUpdate.setOnClickListener {
+            checkForUpdates(manual = true)
+        }
+
+        binding.btnDownloadUpdate.setOnClickListener {
+            latestReleaseUrl?.let { url ->
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        }
+
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
@@ -102,6 +158,55 @@ class MainActivity : AppCompatActivity() {
                         renderStreamState(state)
                     }
                 }
+            }
+        }
+
+        checkForUpdates(manual = false)
+    }
+
+    private fun updateLoudnessLabel(mb: Int) {
+        val db = mb / 100
+        binding.tvLoudness.text = "Amplificador de volumen (Loudness Enhancer): +$db dB"
+    }
+
+    private fun getSelectedBufferMultiplier(): Int {
+        return when (binding.toggleBuffer.checkedButtonId) {
+            R.id.btnBufLow -> 1
+            R.id.btnBufStable -> 4
+            else -> 2
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun openBatteryOptimizationSettings() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            Toast.makeText(this, "La app ya esta excluida del ahorro de bateria", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
+    }
+
+    private fun checkForUpdates(manual: Boolean) {
+        lifecycleScope.launch {
+            val update = UpdateChecker.checkForUpdate(BuildConfig.VERSION_NAME)
+            if (update != null) {
+                latestReleaseUrl = update.releaseUrl
+                binding.tvUpdateText.text = "Nueva version disponible: v${update.latestVersion}"
+                binding.cardUpdate.visibility = View.VISIBLE
+            } else if (manual) {
+                Toast.makeText(
+                    this@MainActivity,
+                    "Ya tienes la ultima version (v${BuildConfig.VERSION_NAME})",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         }
     }
@@ -153,12 +258,14 @@ class MainActivity : AppCompatActivity() {
         val port = binding.etPort.text?.toString()?.trim()?.toIntOrNull() ?: AudioProtocol.DEFAULT_PORT
         val enableSpeaker = binding.switchSpeaker.isChecked
         val enableMic = binding.switchMic.isChecked
+        val bufferMult = getSelectedBufferMultiplier()
 
         prefs.edit()
             .putString("last_ip", ip)
             .putInt("last_port", port)
             .putBoolean("enable_speaker", enableSpeaker)
             .putBoolean("enable_mic", enableMic)
+            .putInt("buffer_multiplier", bufferMult)
             .apply()
 
         val intent = Intent(this, AudioStreamService::class.java).apply {
@@ -167,8 +274,20 @@ class MainActivity : AppCompatActivity() {
             putExtra(AudioStreamService.EXTRA_PORT, port)
             putExtra(AudioStreamService.EXTRA_ENABLE_SPEAKER, enableSpeaker)
             putExtra(AudioStreamService.EXTRA_ENABLE_MIC, enableMic)
+            putExtra(AudioStreamService.EXTRA_BUFFER_MULTIPLIER, bufferMult)
         }
         ContextCompat.startForegroundService(this, intent)
+
+        // Aplica el nivel de Loudness Enhancer guardado al conectar
+        val savedLoudness = binding.sliderLoudness.value.toInt()
+        if (savedLoudness > 0) {
+            startService(
+                Intent(this, AudioStreamService::class.java).apply {
+                    action = AudioStreamService.ACTION_SET_LOUDNESS
+                    putExtra(AudioStreamService.EXTRA_LOUDNESS_MB, savedLoudness)
+                }
+            )
+        }
     }
 
     private fun disconnectFromServer() {
@@ -184,6 +303,9 @@ class MainActivity : AppCompatActivity() {
         binding.etPort.isEnabled = isIdle
         binding.switchSpeaker.isEnabled = isIdle
         binding.switchMic.isEnabled = isIdle
+        binding.btnBufLow.isEnabled = isIdle
+        binding.btnBufNormal.isEnabled = isIdle
+        binding.btnBufStable.isEnabled = isIdle
 
         when (state.status) {
             ConnectionStatus.DISCONNECTED -> {

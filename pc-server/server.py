@@ -252,6 +252,7 @@ class BidirectionalAudioServer:
         loopback_index: Optional[int],
         mic_output_index: Optional[int],
         name: str,
+        bind_ip: str = "0.0.0.0",
         on_log: Optional[Callable[[str], None]] = None,
         on_clients_changed: Optional[Callable[[List[dict]], None]] = None,
         on_stopped: Optional[Callable[[Optional[str]], None]] = None,
@@ -260,6 +261,7 @@ class BidirectionalAudioServer:
         self.loopback_index = loopback_index
         self.mic_output_index = mic_output_index
         self.name = name
+        self.bind_ip = bind_ip or "0.0.0.0"
         self.on_log = on_log or print
         self.on_clients_changed = on_clients_changed
         self.on_stopped = on_stopped
@@ -434,7 +436,7 @@ class BidirectionalAudioServer:
         try:
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            self.sock.bind(("0.0.0.0", self.port))
+            self.sock.bind((self.bind_ip, self.port))
             self.sock.settimeout(0.5)
 
             with pyaudio.PyAudio() as p:
@@ -451,8 +453,11 @@ class BidirectionalAudioServer:
                 self.sample_rate = int(loopback_dev["defaultSampleRate"])
                 frames_per_buffer = max(128, int(self.sample_rate * CHUNK_MS / 1000))
 
+                display_ip = (
+                    ", ".join(get_local_ips()) if self.bind_ip == "0.0.0.0" else self.bind_ip
+                )
                 self.on_log(
-                    f"Servidor iniciado en {', '.join(get_local_ips())}:{self.port} ({self.name})"
+                    f"Servidor iniciado en {display_ip}:{self.port} ({self.name})"
                 )
                 self.on_log(
                     f"PC -> Telefono: [{loopback_dev['index']}] {loopback_dev['name']} "
