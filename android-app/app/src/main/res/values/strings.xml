@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LAN Audio Stream</string>
+    <string name="status_disconnected">Desconectado</string>
+    <string name="status_connecting">Conectando…</string>
+    <string name="status_connected">Conectado</string>
+    <string name="btn_connect">Conectar</string>
+    <string name="btn_disconnect">Desconectar</string>
+    <string name="btn_refresh">Buscar PCs</string>
+    <string name="hint_ip">IP de la PC (ej. 192.168.1.10)</string>
+    <string name="hint_port">Puerto UDP</string>
+    <string name="label_discovered">PCs encontradas en la red Wi-Fi</string>
+    <string name="label_no_servers">Buscando servidores en tu red local…</string>
+    <string name="label_volume">Volumen de audio recibido (PC → Teléfono)</string>
+    <string name="label_directions">Direcciones de audio</string>
+    <string name="switch_speaker">Escuchar PC en el teléfono (PC → Teléfono)</string>
+    <string name="switch_mic">Usar micrófono del teléfono (Teléfono → PC)</string>
+</resources>
