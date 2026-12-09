@@ -17,7 +17,7 @@ import struct
 import sys
 import threading
 import time
-from typing import Dict, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import pyaudiowpatch as pyaudio
 
@@ -32,9 +32,9 @@ CLIENT_TIMEOUT_SEC = 8.0
 CHUNK_MS = 5  # 5 ms por paquete en PC -> Telefono
 
 
-def get_local_ips() -> list[str]:
+def get_local_ips() -> List[str]:
     """Obtiene las direcciones IP locales de la PC para mostrarlas al usuario."""
-    ips: list[str] = []
+    ips: List[str] = []
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("8.8.8.8", 80))
@@ -56,10 +56,10 @@ def get_local_ips() -> list[str]:
     return ips or ["127.0.0.1"]
 
 
-def list_audio_devices(p: pyaudio.PyAudio) -> Tuple[list[dict], list[dict]]:
+def list_audio_devices(p: pyaudio.PyAudio) -> Tuple[List[dict], List[dict]]:
     """Lista dispositivos WASAPI loopback (captura PC) y salidas de audio (destino microfono)."""
     loopbacks = list(p.get_loopback_device_info_generator())
-    outputs = []
+    outputs: List[dict] = []
     wasapi_idx = p.get_host_api_info_by_type(pyaudio.paWASAPI)["index"]
     for i in range(p.get_device_count()):
         dev = p.get_device_info_by_index(i)
@@ -70,6 +70,25 @@ def list_audio_devices(p: pyaudio.PyAudio) -> Tuple[list[dict], list[dict]]:
         ):
             outputs.append(dev)
     return loopbacks, outputs
+
+
+def query_devices_snapshot() -> Tuple[List[dict], List[dict], Optional[int], Optional[int]]:
+    """Devuelve listas de dispositivos loopback/salida y los indices recomendados por defecto."""
+    with pyaudio.PyAudio() as p:
+        loopbacks, outputs = list_audio_devices(p)
+        default_lb_idx: Optional[int] = None
+        default_out_idx: Optional[int] = None
+        try:
+            default_lb_idx = int(get_default_loopback(p)["index"])
+        except Exception:
+            if loopbacks:
+                default_lb_idx = int(loopbacks[0]["index"])
+        try:
+            default_out_idx = int(get_default_mic_output(p, None)["index"])
+        except Exception:
+            if outputs:
+                default_out_idx = int(outputs[0]["index"])
+        return loopbacks, outputs, default_lb_idx, default_out_idx
 
 
 def get_default_loopback(p: pyaudio.PyAudio) -> dict:
@@ -124,7 +143,6 @@ def convert_channels_pcm16(pcm: bytes, src_channels: int, dst_channels: int) -> 
     if src_channels == dst_channels:
         return pcm
     if src_channels == 1 and dst_channels == 2:
-        # Duplicar cada muestra de 2 bytes (L = R)
         out = bytearray(len(pcm) * 2)
         j = 0
         for i in range(0, len(pcm), 2):
@@ -146,9 +164,15 @@ def convert_channels_pcm16(pcm: bytes, src_channels: int, dst_channels: int) -> 
 class MicOutputPlayer:
     """Reproduce en un dispositivo de salida de Windows el audio recibido desde el telefono."""
 
-    def __init__(self, pa: pyaudio.PyAudio, device: dict) -> None:
+    def __init__(
+        self,
+        pa: pyaudio.PyAudio,
+        device: dict,
+        log_fn: Callable[[str], None] = print,
+    ) -> None:
         self.pa = pa
         self.device = device
+        self.log = log_fn
         self.out_channels = min(int(device["maxOutputChannels"]), 2)
         self.stream: Optional[pyaudio.Stream] = None
         self.current_rate = 0
@@ -196,12 +220,12 @@ class MicOutputPlayer:
             )
             self.stream.start_stream()
             self.active = True
-            print(
+            self.log(
                 f"[MIC] Reproduciendo microfono del telefono en: "
                 f"[{self.device['index']}] {self.device['name']} ({sample_rate} Hz, {self.out_channels} ch)"
             )
         except Exception as exc:
-            print(f"[!] Error al abrir salida para microfono ({sample_rate} Hz): {exc}")
+            self.log(f"[!] Error al abrir salida para microfono ({sample_rate} Hz): {exc}")
             self.stream = None
             self.active = False
 
@@ -228,30 +252,53 @@ class BidirectionalAudioServer:
         loopback_index: Optional[int],
         mic_output_index: Optional[int],
         name: str,
+        on_log: Optional[Callable[[str], None]] = None,
+        on_clients_changed: Optional[Callable[[List[dict]], None]] = None,
+        on_stopped: Optional[Callable[[Optional[str]], None]] = None,
     ) -> None:
         self.port = port
         self.loopback_index = loopback_index
         self.mic_output_index = mic_output_index
         self.name = name
+        self.on_log = on_log or print
+        self.on_clients_changed = on_clients_changed
+        self.on_stopped = on_stopped
+
         self.running = threading.Event()
         self.running.set()
 
-        # Clientes: (ip, port) -> (last_seen, client_name, wants_pc_audio)
+        # Clientes: (ip, port) -> (last_seen, client_name, mode, wants_pc_audio)
         self.clients_lock = threading.Lock()
-        self.clients: Dict[Tuple[str, int], Tuple[float, str, bool]] = {}
+        self.clients: Dict[Tuple[str, int], Tuple[float, str, str, bool]] = {}
 
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind(("0.0.0.0", self.port))
-        self.sock.settimeout(0.5)
-
+        self.sock: Optional[socket.socket] = None
         self.sample_rate = 48000
         self.out_channels = 2
         self.seq = 0
         self.mic_player: Optional[MicOutputPlayer] = None
+        self._main_thread: Optional[threading.Thread] = None
+
+    def _emit_clients(self) -> None:
+        if self.on_clients_changed is None:
+            return
+        with self.clients_lock:
+            snapshot = [
+                {
+                    "name": cname,
+                    "ip": addr[0],
+                    "port": addr[1],
+                    "mode": mode,
+                }
+                for addr, (_, cname, mode, _) in self.clients.items()
+            ]
+        try:
+            self.on_clients_changed(snapshot)
+        except Exception:
+            pass
 
     def _udp_receive_loop(self) -> None:
         """Recibe mensajes de control (HELLO/BYE) y paquetes de microfono (LANM)."""
+        assert self.sock is not None
         while self.running.is_set():
             try:
                 data, addr = self.sock.recvfrom(4096)
@@ -266,11 +313,10 @@ class BidirectionalAudioServer:
                 _, _, rate_div_100, channels, bits = struct.unpack(HEADER_FMT, data[:HEADER_SIZE])
                 if bits == 16 and self.mic_player is not None:
                     self.mic_player.feed(data[HEADER_SIZE:], rate_div_100 * 100, channels)
-                # Actualiza actividad del cliente si ya estaba registrado
                 with self.clients_lock:
                     if addr in self.clients:
-                        _, cname, wants_rx = self.clients[addr]
-                        self.clients[addr] = (time.monotonic(), cname, wants_rx)
+                        _, cname, mode, wants_rx = self.clients[addr]
+                        self.clients[addr] = (time.monotonic(), cname, mode, wants_rx)
                 continue
 
             # 2. Mensajes de control (HELLO / BYE)
@@ -281,12 +327,17 @@ class BidirectionalAudioServer:
                 mode = parts[2].upper() if len(parts) >= 3 else "DUPLEX"
                 wants_rx = mode in ("RX", "DUPLEX")
 
+                changed = False
                 with self.clients_lock:
                     prev = self.clients.get(addr)
-                    self.clients[addr] = (time.monotonic(), client_name, wants_rx)
+                    self.clients[addr] = (time.monotonic(), client_name, mode, wants_rx)
+                    changed = prev is None or prev[2] != mode
 
-                if prev is None or prev[2] != wants_rx:
-                    print(f"[+] Cliente conectado: {client_name} ({addr[0]}:{addr[1]}) [modo: {mode}]")
+                if changed:
+                    self.on_log(
+                        f"[+] Cliente conectado: {client_name} ({addr[0]}:{addr[1]}) [modo: {mode}]"
+                    )
+                    self._emit_clients()
 
                 ack = f"ACK:{self.sample_rate}:{self.out_channels}".encode("utf-8")
                 try:
@@ -297,21 +348,28 @@ class BidirectionalAudioServer:
                 with self.clients_lock:
                     removed = self.clients.pop(addr, None)
                 if removed:
-                    print(f"[-] Cliente desconectado: {removed[1]} ({addr[0]}:{addr[1]})")
+                    self.on_log(
+                        f"[-] Cliente desconectado: {removed[1]} ({addr[0]}:{addr[1]})"
+                    )
+                    self._emit_clients()
 
             self._prune_clients()
 
     def _prune_clients(self) -> None:
         now = time.monotonic()
+        removed_any = False
         with self.clients_lock:
             expired = [
                 addr
-                for addr, (last_seen, _, _) in self.clients.items()
+                for addr, (last_seen, _, _, _) in self.clients.items()
                 if now - last_seen > CLIENT_TIMEOUT_SEC
             ]
             for addr in expired:
-                _, cname, _ = self.clients.pop(addr)
-                print(f"[!] Cliente sin respuesta (timeout): {cname} ({addr[0]}:{addr[1]})")
+                _, cname, _, _ = self.clients.pop(addr)
+                self.on_log(f"[!] Cliente sin respuesta (timeout): {cname} ({addr[0]}:{addr[1]})")
+                removed_any = True
+        if removed_any:
+            self._emit_clients()
 
     def _discovery_loop(self) -> None:
         """Anuncia el servidor en la red local por UDP broadcast (puerto 55556)."""
@@ -356,87 +414,128 @@ class BidirectionalAudioServer:
 
         disc_sock.close()
 
-    def run(self) -> None:
-        with pyaudio.PyAudio() as p:
-            if self.loopback_index is not None:
-                loopback_dev = p.get_device_info_by_index(self.loopback_index)
-            else:
-                loopback_dev = get_default_loopback(p)
+    def start_background(self) -> None:
+        """Inicia el servidor en un hilo secundario (usado por la interfaz grafica)."""
+        self._main_thread = threading.Thread(target=self.run, daemon=True)
+        self._main_thread.start()
 
-            mic_out_dev = get_default_mic_output(p, self.mic_output_index)
-            self.mic_player = MicOutputPlayer(p, mic_out_dev)
-
-            in_channels = int(loopback_dev["maxInputChannels"])
-            self.out_channels = min(in_channels, 2)
-            self.sample_rate = int(loopback_dev["defaultSampleRate"])
-            frames_per_buffer = max(128, int(self.sample_rate * CHUNK_MS / 1000))
-
-            print("=" * 68)
-            print("  LAN Audio Stream - Servidor Bidireccional PC (Windows WASAPI)")
-            print("=" * 68)
-            print(f"  Nombre PC        : {self.name}")
-            print(f"  IPs locales      : {', '.join(get_local_ips())}")
-            print(f"  Puerto UDP       : {self.port}")
-            print(f"  PC -> Telefono   : [{loopback_dev['index']}] {loopback_dev['name']}")
-            print(f"                     ({self.sample_rate} Hz, {self.out_channels} ch, 16-bit PCM)")
-            print(f"  Telefono -> PC   : [{mic_out_dev['index']}] {mic_out_dev['name']}")
-            print("=" * 68)
-            print("Esperando conexiones desde la app Android... (Ctrl+C para salir)\n")
-
-            recv_thread = threading.Thread(target=self._udp_receive_loop, daemon=True)
-            discovery_thread = threading.Thread(target=self._discovery_loop, daemon=True)
-            recv_thread.start()
-            discovery_thread.start()
-
-            def audio_callback(in_data, frame_count, time_info, status):
-                with self.clients_lock:
-                    targets = [
-                        addr for addr, (_, _, wants_rx) in self.clients.items() if wants_rx
-                    ]
-
-                if targets and in_data:
-                    pcm = extract_stereo(in_data, in_channels)
-                    header = struct.pack(
-                        HEADER_FMT,
-                        MAGIC_PC_TO_PHONE,
-                        self.seq,
-                        self.sample_rate // 100,
-                        self.out_channels,
-                        16,
-                    )
-                    packet = header + pcm
-                    self.seq = (self.seq + 1) & 0xFFFFFFFF
-
-                    for addr in targets:
-                        try:
-                            self.sock.sendto(packet, addr)
-                        except OSError:
-                            pass
-                return (None, pyaudio.paContinue)
-
-            stream = p.open(
-                format=pyaudio.paInt16,
-                channels=in_channels,
-                rate=self.sample_rate,
-                frames_per_buffer=frames_per_buffer,
-                input=True,
-                input_device_index=loopback_dev["index"],
-                stream_callback=audio_callback,
-            )
-
+    def stop(self) -> None:
+        """Detiene el servidor de forma segura."""
+        self.running.clear()
+        if self.sock is not None:
             try:
+                self.sock.close()
+            except OSError:
+                pass
+
+    def run(self) -> None:
+        error_msg: Optional[str] = None
+        stream: Optional[pyaudio.Stream] = None
+        try:
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.sock.bind(("0.0.0.0", self.port))
+            self.sock.settimeout(0.5)
+
+            with pyaudio.PyAudio() as p:
+                if self.loopback_index is not None:
+                    loopback_dev = p.get_device_info_by_index(self.loopback_index)
+                else:
+                    loopback_dev = get_default_loopback(p)
+
+                mic_out_dev = get_default_mic_output(p, self.mic_output_index)
+                self.mic_player = MicOutputPlayer(p, mic_out_dev, log_fn=self.on_log)
+
+                in_channels = int(loopback_dev["maxInputChannels"])
+                self.out_channels = min(in_channels, 2)
+                self.sample_rate = int(loopback_dev["defaultSampleRate"])
+                frames_per_buffer = max(128, int(self.sample_rate * CHUNK_MS / 1000))
+
+                self.on_log(
+                    f"Servidor iniciado en {', '.join(get_local_ips())}:{self.port} ({self.name})"
+                )
+                self.on_log(
+                    f"PC -> Telefono: [{loopback_dev['index']}] {loopback_dev['name']} "
+                    f"({self.sample_rate} Hz, {self.out_channels} ch)"
+                )
+                self.on_log(
+                    f"Telefono -> PC: [{mic_out_dev['index']}] {mic_out_dev['name']}"
+                )
+
+                recv_thread = threading.Thread(target=self._udp_receive_loop, daemon=True)
+                discovery_thread = threading.Thread(target=self._discovery_loop, daemon=True)
+                recv_thread.start()
+                discovery_thread.start()
+
+                def audio_callback(in_data, frame_count, time_info, status):
+                    with self.clients_lock:
+                        targets = [
+                            addr for addr, (_, _, _, wants_rx) in self.clients.items() if wants_rx
+                        ]
+
+                    if targets and in_data and self.sock is not None:
+                        pcm = extract_stereo(in_data, in_channels)
+                        header = struct.pack(
+                            HEADER_FMT,
+                            MAGIC_PC_TO_PHONE,
+                            self.seq,
+                            self.sample_rate // 100,
+                            self.out_channels,
+                            16,
+                        )
+                        packet = header + pcm
+                        self.seq = (self.seq + 1) & 0xFFFFFFFF
+
+                        for addr in targets:
+                            try:
+                                self.sock.sendto(packet, addr)
+                            except OSError:
+                                pass
+                    return (None, pyaudio.paContinue)
+
+                stream = p.open(
+                    format=pyaudio.paInt16,
+                    channels=in_channels,
+                    rate=self.sample_rate,
+                    frames_per_buffer=frames_per_buffer,
+                    input=True,
+                    input_device_index=loopback_dev["index"],
+                    stream_callback=audio_callback,
+                )
+
                 stream.start_stream()
                 while self.running.is_set() and stream.is_active():
-                    time.sleep(0.25)
-            except KeyboardInterrupt:
-                print("\nDeteniendo servidor...")
-            finally:
-                self.running.clear()
-                stream.stop_stream()
-                stream.close()
-                if self.mic_player is not None:
-                    self.mic_player.close()
-                self.sock.close()
+                    time.sleep(0.2)
+        except KeyboardInterrupt:
+            self.on_log("Deteniendo servidor...")
+        except Exception as exc:
+            error_msg = str(exc)
+            self.on_log(f"[!] Error del servidor: {error_msg}")
+        finally:
+            self.running.clear()
+            if stream is not None:
+                try:
+                    stream.stop_stream()
+                    stream.close()
+                except Exception:
+                    pass
+            if self.mic_player is not None:
+                self.mic_player.close()
+                self.mic_player = None
+            if self.sock is not None:
+                try:
+                    self.sock.close()
+                except OSError:
+                    pass
+                self.sock = None
+            with self.clients_lock:
+                self.clients.clear()
+            self._emit_clients()
+            if self.on_stopped is not None:
+                try:
+                    self.on_stopped(error_msg)
+                except Exception:
+                    pass
 
 
 def main() -> None:
