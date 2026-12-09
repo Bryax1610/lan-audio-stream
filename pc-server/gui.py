@@ -1,11 +1,13 @@
 """
-LAN Audio Stream v2.1 - Interfaz grafica moderna de dos columnas para Windows.
+LAN Audio Stream v3.0 - Interfaz grafica moderna de dos columnas para Windows.
 
-Incluye:
-- Diseno limpio de 2 columnas (area principal + panel lateral de Modo y Opciones)
-- Selector de tema Claro / Oscuro guardado en config.json
-- Bandeja del sistema (System Tray), inicio automatico con Windows y selector de IP
-- Tarjetas de dispositivos conectados y registro de actividad desplegable
+Novedades v3.0:
+- Medidores de nivel de audio en vivo (VU Meter) para PC -> Telefono y Telefono -> PC
+- Control de ganancia del microfono (0% a 300%) en tiempo real
+- Cambio en caliente de dispositivos WASAPI y Modo sin detener manualmente
+- Compresion opcional IMA ADPCM 4:1 (para Wi-Fi lento/saturado) en vivo
+- Auto-Mute de parlantes fisicos de la PC al conectarse un telefono
+- Boton rapido de Modo USB (anclaje USB de latencia minima)
 """
 
 import json
@@ -26,15 +28,16 @@ from PIL import Image, ImageDraw
 from server import (
     DEFAULT_PORT,
     BidirectionalAudioServer,
+    detect_usb_tethering_ip,
     get_local_ips,
     query_devices_snapshot,
 )
 
 APP_NAME = "LanAudioStream"
-APP_VERSION = "2.1.0"
+APP_VERSION = "3.0.0"
 RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
-# Paleta de colores adaptable (Claro, Oscuro)
+# Paleta adaptable (Claro, Oscuro)
 C_BG = ("#ECEFF3", "#11141B")
 C_CARD = ("#FFFFFF", "#1B202B")
 C_CARD_INNER = ("#F6F8FA", "#232937")
@@ -51,6 +54,8 @@ C_IDLE_BG = ("#E5E7EB", "#374151")
 C_IDLE_TXT = ("#374151", "#E5E7EB")
 C_LISTEN_BG = ("#E0F2FE", "#0C4A6E")
 C_LISTEN_TXT = ("#0369A1", "#7DD3FC")
+C_VU_PC = ("#0284C7", "#38BDF8")
+C_VU_MIC = ("#16A34A", "#4ADE80")
 
 
 def get_resource_path(filename: str) -> Path:
@@ -146,8 +151,8 @@ class LanAudioApp(ctk.CTk):
         super().__init__()
 
         self.title(f"LAN Audio Stream v{APP_VERSION}")
-        self.geometry("920x660")
-        self.minsize(820, 580)
+        self.geometry("960x720")
+        self.minsize(850, 640)
         self.configure(fg_color=C_BG)
 
         ico_path = get_resource_path("icon.ico")
@@ -159,10 +164,10 @@ class LanAudioApp(ctk.CTk):
 
         self.server: Optional[BidirectionalAudioServer] = None
         self.is_running = False
+        self._pending_hot_restart = False
         self.tray_icon: Optional[pystray.Icon] = None
         self.exiting = False
         self.log_visible = False
-        self.log_lines: List[str] = []
 
         self.loopback_map: Dict[str, int] = {}
         self.output_map: Dict[str, int] = {}
@@ -189,7 +194,7 @@ class LanAudioApp(ctk.CTk):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
 
-        # --- Barra superior con acento azul ---
+        # --- Barra superior ---
         top_bar = ctk.CTkFrame(self, fg_color=C_ACCENT, height=54, corner_radius=0)
         top_bar.grid(row=0, column=0, sticky="ew")
         top_bar.grid_columnconfigure(0, weight=1)
@@ -242,11 +247,11 @@ class LanAudioApp(ctk.CTk):
         )
         self.btn_theme.pack(side="left")
 
-        # --- Cuerpo principal en 2 columnas ---
+        # --- Cuerpo en 2 columnas ---
         body = ctk.CTkFrame(self, fg_color="transparent")
-        body.grid(row=1, column=0, sticky="nsew", padx=20, pady=18)
+        body.grid(row=1, column=0, sticky="nsew", padx=20, pady=16)
         body.grid_columnconfigure(0, weight=3)
-        body.grid_columnconfigure(1, weight=1, minsize=255)
+        body.grid_columnconfigure(1, weight=1, minsize=270)
         body.grid_rowconfigure(0, weight=1)
 
         # ==================== COLUMNA IZQUIERDA ====================
@@ -254,7 +259,7 @@ class LanAudioApp(ctk.CTk):
         left_col.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
         left_col.grid_columnconfigure(0, weight=1)
 
-        # --- Card 1: Audio y Dispositivos ---
+        # --- Card 1: Audio y VU Meters ---
         audio_card = self._make_card(left_col)
         audio_card.grid(row=0, column=0, sticky="ew", pady=(0, 14))
         audio_card.grid_columnconfigure(0, weight=1)
@@ -288,17 +293,16 @@ class LanAudioApp(ctk.CTk):
 
         ctk.CTkLabel(
             audio_card,
-            text="Configura qué audio enviar al teléfono y dónde reproducir el micrófono recibido.",
+            text="Puedes cambiar de dispositivo en caliente sin detener el servidor.",
             font=ctk.CTkFont(family="Segoe UI", size=12),
             text_color=C_MUTED,
         ).grid(row=1, column=0, sticky="w", padx=18, pady=(0, 10))
 
-        # Divider
         ctk.CTkFrame(audio_card, height=1, fg_color=C_BORDER).grid(
             row=2, column=0, sticky="ew", padx=18, pady=(0, 12)
         )
 
-        # Fila PC -> Telefono
+        # PC -> Telefono + VU Meter
         self.lbl_loopback_title = ctk.CTkLabel(
             audio_card,
             text="🔊  Enviar audio al teléfono (PC → Teléfono)",
@@ -316,17 +320,28 @@ class LanAudioApp(ctk.CTk):
             border_color=C_BORDER,
             text_color=C_TEXT,
             values=[""],
+            command=self._on_device_changed,
         )
-        self.combo_loopback.grid(row=4, column=0, sticky="ew", padx=18, pady=(0, 14))
+        self.combo_loopback.grid(row=4, column=0, sticky="ew", padx=18, pady=(0, 6))
 
-        # Fila Telefono -> PC
+        self.vu_pc = ctk.CTkProgressBar(
+            audio_card,
+            height=6,
+            corner_radius=3,
+            fg_color=C_CARD_INNER,
+            progress_color=C_VU_PC,
+        )
+        self.vu_pc.set(0)
+        self.vu_pc.grid(row=5, column=0, sticky="ew", padx=18, pady=(0, 14))
+
+        # Telefono -> PC + VU Meter + Ganancia
         self.lbl_mic_title = ctk.CTkLabel(
             audio_card,
             text="🎙  Recibir entrada de micrófono (Teléfono → PC)",
             font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
             text_color=C_TEXT,
         )
-        self.lbl_mic_title.grid(row=5, column=0, sticky="w", padx=18, pady=(0, 4))
+        self.lbl_mic_title.grid(row=6, column=0, sticky="w", padx=18, pady=(0, 4))
 
         self.combo_mic_out = ctk.CTkComboBox(
             audio_card,
@@ -337,16 +352,51 @@ class LanAudioApp(ctk.CTk):
             border_color=C_BORDER,
             text_color=C_TEXT,
             values=[""],
+            command=self._on_device_changed,
         )
-        self.combo_mic_out.grid(row=6, column=0, sticky="ew", padx=18, pady=(0, 6))
+        self.combo_mic_out.grid(row=7, column=0, sticky="ew", padx=18, pady=(0, 6))
+
+        self.vu_mic = ctk.CTkProgressBar(
+            audio_card,
+            height=6,
+            corner_radius=3,
+            fg_color=C_CARD_INNER,
+            progress_color=C_VU_MIC,
+        )
+        self.vu_mic.set(0)
+        self.vu_mic.grid(row=8, column=0, sticky="ew", padx=18, pady=(0, 8))
+
+        gain_row = ctk.CTkFrame(audio_card, fg_color="transparent")
+        gain_row.grid(row=9, column=0, sticky="ew", padx=18, pady=(0, 8))
+        gain_row.grid_columnconfigure(1, weight=1)
+
+        saved_gain = float(self.config_data.get("mic_gain", 1.0))
+        self.lbl_mic_gain = ctk.CTkLabel(
+            gain_row,
+            text=f"Ganancia micrófono: {int(saved_gain * 100)}%",
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+            text_color=C_MUTED,
+        )
+        self.lbl_mic_gain.grid(row=0, column=0, sticky="w", padx=(0, 10))
+
+        self.slider_mic_gain = ctk.CTkSlider(
+            gain_row,
+            from_=0.0,
+            to=3.0,
+            number_of_steps=30,
+            progress_color=C_ACCENT,
+            command=self._on_mic_gain_changed,
+        )
+        self.slider_mic_gain.set(saved_gain)
+        self.slider_mic_gain.grid(row=0, column=1, sticky="ew")
 
         mic_hint_row = ctk.CTkFrame(audio_card, fg_color="transparent")
-        mic_hint_row.grid(row=7, column=0, sticky="ew", padx=18, pady=(0, 14))
+        mic_hint_row.grid(row=10, column=0, sticky="ew", padx=18, pady=(2, 14))
         mic_hint_row.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
             mic_hint_row,
-            text="Un dispositivo de audio virtual (ej. VB-Cable) es recomendado para Discord/Zoom.",
+            text="Usa VB-Cable (CABLE Input) para detectar el teléfono como micrófono en Discord/Zoom.",
             font=ctk.CTkFont(family="Segoe UI", size=11),
             text_color=C_MUTED,
         ).grid(row=0, column=0, sticky="w")
@@ -366,21 +416,21 @@ class LanAudioApp(ctk.CTk):
             command=self._show_vbcable_help,
         ).grid(row=0, column=1, sticky="e", padx=(10, 0))
 
-        # --- Card 2: Conexion y Red Local ---
+        # --- Card 2: Conexion y Modo USB ---
         net_card = self._make_card(left_col)
         net_card.grid(row=1, column=0, sticky="ew", pady=(0, 14))
         net_card.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
             net_card,
-            text="Conexión por red local",
+            text="Conexión por Wi-Fi o USB",
             font=ctk.CTkFont(family="Segoe UI", size=16, weight="bold"),
             text_color=C_TEXT,
         ).grid(row=0, column=0, sticky="w", padx=18, pady=(14, 2))
 
         ctk.CTkLabel(
             net_card,
-            text="Tu teléfono descubrirá esta PC automáticamente o puedes usar esta dirección IP.",
+            text="El teléfono encuentra esta PC por Wi-Fi automáticamente, o usa USB para latencia mínima.",
             font=ctk.CTkFont(family="Segoe UI", size=12),
             text_color=C_MUTED,
         ).grid(row=1, column=0, sticky="w", padx=18, pady=(0, 10))
@@ -398,13 +448,14 @@ class LanAudioApp(ctk.CTk):
             border_color=C_BORDER,
             text_color=C_TEXT,
             values=[""],
+            command=self._on_device_changed,
         )
-        self.combo_ip.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+        self.combo_ip.grid(row=0, column=0, sticky="ew", padx=(0, 8))
 
         self.btn_copy_ip = ctk.CTkButton(
             ip_row,
             text="COPIAR IP",
-            width=105,
+            width=96,
             height=36,
             corner_radius=8,
             fg_color="transparent",
@@ -415,7 +466,23 @@ class LanAudioApp(ctk.CTk):
             font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
             command=self._copy_ip,
         )
-        self.btn_copy_ip.grid(row=0, column=1, sticky="e")
+        self.btn_copy_ip.grid(row=0, column=1, sticky="e", padx=(0, 8))
+
+        self.btn_usb = ctk.CTkButton(
+            ip_row,
+            text="MODO USB",
+            width=96,
+            height=36,
+            corner_radius=8,
+            fg_color="transparent",
+            border_color=C_BORDER,
+            border_width=1,
+            text_color=C_TEXT,
+            hover_color=C_CARD_INNER,
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            command=self._activate_usb_mode,
+        )
+        self.btn_usb.grid(row=0, column=2, sticky="e")
 
         btn_row = ctk.CTkFrame(net_card, fg_color="transparent")
         btn_row.grid(row=3, column=0, sticky="ew", padx=18, pady=(2, 16))
@@ -465,7 +532,6 @@ class LanAudioApp(ctk.CTk):
         self.clients_container.grid_columnconfigure(0, weight=1)
         self._render_clients([])
 
-        # Registro desplegable (oculto por defecto para mantener limpia la vista)
         self.log_card = self._make_card(left_col)
         self.log_card.grid_columnconfigure(0, weight=1)
         self.txt_log = ctk.CTkTextbox(
@@ -480,7 +546,7 @@ class LanAudioApp(ctk.CTk):
         self.txt_log.configure(state="disabled")
 
         # ==================== COLUMNA DERECHA (SIDEBAR) ====================
-        right_col = ctk.CTkFrame(body, fg_color="transparent")
+        right_col = ctk.CTkScrollableFrame(body, fg_color="transparent")
         right_col.grid(row=0, column=1, sticky="nsew")
         right_col.grid_columnconfigure(0, weight=1)
 
@@ -497,32 +563,49 @@ class LanAudioApp(ctk.CTk):
         ).grid(row=0, column=0, sticky="w", padx=16, pady=(14, 10))
 
         self.var_mode = ctk.StringVar(value=self.config_data.get("mode", "duplex"))
+        self._add_mode_option(mode_card, 1, "duplex", "Bidireccional", "Escuchar PC y usar micrófono")
+        self._add_mode_option(mode_card, 2, "playback", "Reproducción", "Solo enviar PC → Teléfono")
+        self._add_mode_option(mode_card, 3, "mic", "Micrófono", "Solo recibir Teléfono → PC")
 
-        self._add_mode_option(
-            mode_card,
-            row=1,
-            value="duplex",
-            title="Bidireccional",
-            subtitle="Escuchar PC y usar micrófono",
-        )
-        self._add_mode_option(
-            mode_card,
-            row=2,
-            value="playback",
-            title="Reproducción",
-            subtitle="Escuchar la PC en tu teléfono",
-        )
-        self._add_mode_option(
-            mode_card,
-            row=3,
-            value="mic",
-            title="Micrófono",
-            subtitle="Usar el micrófono de tu teléfono",
-        )
+        # --- Card Calidad y Audio ---
+        qual_card = self._make_card(right_col)
+        qual_card.grid(row=1, column=0, sticky="ew", pady=(0, 14))
+        qual_card.grid_columnconfigure(0, weight=1)
 
-        # --- Card Ajustes rapidos ---
+        ctk.CTkLabel(
+            qual_card,
+            text="Audio y red",
+            font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"),
+            text_color=C_TEXT,
+        ).grid(row=0, column=0, sticky="w", padx=16, pady=(14, 10))
+
+        self.var_compress = ctk.BooleanVar(value=self.config_data.get("compress", False))
+        self.switch_compress = ctk.CTkSwitch(
+            qual_card,
+            text="Compresión 4:1 (Wi-Fi lento)",
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            text_color=C_TEXT,
+            progress_color=C_ACCENT,
+            variable=self.var_compress,
+            command=self._on_compress_toggled,
+        )
+        self.switch_compress.grid(row=1, column=0, sticky="w", padx=16, pady=(0, 8))
+
+        self.var_automute = ctk.BooleanVar(value=self.config_data.get("auto_mute", False))
+        self.switch_automute = ctk.CTkSwitch(
+            qual_card,
+            text="Silenciar PC al conectar",
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            text_color=C_TEXT,
+            progress_color=C_ACCENT,
+            variable=self.var_automute,
+            command=self._on_automute_toggled,
+        )
+        self.switch_automute.grid(row=2, column=0, sticky="w", padx=16, pady=(0, 14))
+
+        # --- Card Ajustes ---
         cfg_card = self._make_card(right_col)
-        cfg_card.grid(row=1, column=0, sticky="ew")
+        cfg_card.grid(row=2, column=0, sticky="ew")
         cfg_card.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
@@ -598,9 +681,7 @@ class LanAudioApp(ctk.CTk):
 
         self._apply_mode_visuals()
 
-    def _add_mode_option(
-        self, parent, row: int, value: str, title: str, subtitle: str
-    ) -> None:
+    def _add_mode_option(self, parent, row: int, value: str, title: str, subtitle: str) -> None:
         box = ctk.CTkFrame(parent, fg_color="transparent")
         box.grid(row=row, column=0, sticky="ew", padx=16, pady=(0, 12))
         box.grid_columnconfigure(1, weight=1)
@@ -632,12 +713,11 @@ class LanAudioApp(ctk.CTk):
             text=subtitle,
             font=ctk.CTkFont(family="Segoe UI", size=11),
             text_color=C_MUTED,
-            wraplength=175,
+            wraplength=180,
             justify="left",
         )
         lbl_s.grid(row=1, column=1, sticky="w")
 
-        # Permitir hacer clic en las etiquetas tambien
         for widget in (lbl_t, lbl_s):
             widget.bind("<Button-1>", lambda _e, v=value: self._select_mode(v))
 
@@ -648,6 +728,43 @@ class LanAudioApp(ctk.CTk):
     def _on_mode_changed(self) -> None:
         self._apply_mode_visuals()
         self._persist_current_config()
+        if self.is_running:
+            self._hot_restart_server()
+
+    def _on_device_changed(self, _value: str = "") -> None:
+        self._persist_current_config()
+        if self.is_running:
+            self._hot_restart_server()
+
+    def _on_compress_toggled(self) -> None:
+        enabled = bool(self.var_compress.get())
+        self._persist_current_config()
+        if self.server is not None:
+            self.server.set_compress(enabled)
+        txt = "IMA ADPCM 4:1 (Wi-Fi lento)" if enabled else "PCM 16-bit sin perdida"
+        self._append_log(f"Calidad cambiada en vivo a: {txt}")
+
+    def _on_automute_toggled(self) -> None:
+        enabled = bool(self.var_automute.get())
+        self._persist_current_config()
+        if self.server is not None:
+            self.server.set_auto_mute(enabled)
+        self._append_log(
+            f"Auto-Mute de PC {'activado' if enabled else 'desactivado'}."
+        )
+
+    def _on_mic_gain_changed(self, value: float) -> None:
+        self.lbl_mic_gain.configure(text=f"Ganancia micrófono: {int(value * 100)}%")
+        if self.server is not None:
+            self.server.set_mic_gain(float(value))
+        self.config_data["mic_gain"] = round(float(value), 2)
+        save_config(self.config_data)
+
+    def _on_levels(self, pc_level: float, mic_level: float) -> None:
+        if self.exiting:
+            return
+        self.vu_pc.set(max(0.0, min(1.0, pc_level)))
+        self.vu_mic.set(max(0.0, min(1.0, mic_level)))
 
     def _apply_mode_visuals(self) -> None:
         mode = self.var_mode.get()
@@ -655,6 +772,85 @@ class LanAudioApp(ctk.CTk):
         show_mic = mode in ("duplex", "mic")
         self.lbl_loopback_title.configure(text_color=C_TEXT if show_lb else C_MUTED)
         self.lbl_mic_title.configure(text_color=C_TEXT if show_mic else C_MUTED)
+
+    def _hot_restart_server(self) -> None:
+        if not self.is_running:
+            return
+        self._pending_hot_restart = True
+        self._append_log("Aplicando cambios en caliente…")
+        self._stop_server()
+
+    def _activate_usb_mode(self) -> None:
+        self._refresh_devices()
+        usb_ip = detect_usb_tethering_ip()
+        if usb_ip:
+            for lbl, val in self.ip_map.items():
+                if val == usb_ip:
+                    self.combo_ip.set(lbl)
+                    break
+            self.clipboard_clear()
+            self.clipboard_append(usb_ip)
+            self._append_log(f"[USB] Interfaz USB detectada ({usb_ip}) y copiada al portapapeles.")
+            self.btn_usb.configure(text="USB OK ✓")
+            self.after(2000, lambda: self.btn_usb.configure(text="MODO USB"))
+            if self.is_running:
+                self._hot_restart_server()
+            else:
+                self._start_server()
+            return
+
+        # Si no detecto anclaje USB activo, muestra guia rapida
+        win = ctk.CTkToplevel(self)
+        win.title("Activar Modo USB (Latencia mínima)")
+        win.geometry("470x260")
+        win.resizable(False, False)
+        win.configure(fg_color=C_CARD)
+        win.transient(self)
+        win.grab_set()
+
+        ctk.CTkLabel(
+            win,
+            text="Conectar por cable USB sin depender del Wi-Fi",
+            font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
+            text_color=C_TEXT,
+        ).pack(anchor="w", padx=20, pady=(18, 10))
+
+        msg = (
+            "1. Conecta tu teléfono Android a la PC con cable USB.\n"
+            "2. En el teléfono, abre Ajustes > Conexiones > Anclaje a red\n"
+            "   (o toca el botón 'Anclaje USB' dentro de la app Android)\n"
+            "   y activa 'Anclaje de red por USB'.\n"
+            "3. Pulsa 'Reintentar' aquí para usar automáticamente la IP USB."
+        )
+        ctk.CTkLabel(
+            win,
+            text=msg,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            text_color=C_MUTED,
+            justify="left",
+        ).pack(anchor="w", padx=20, pady=(0, 18))
+
+        row = ctk.CTkFrame(win, fg_color="transparent")
+        row.pack(fill="x", padx=20, pady=(0, 14))
+
+        ctk.CTkButton(
+            row,
+            text="↻ Reintentar detección USB",
+            fg_color=C_ACCENT,
+            hover_color=C_ACCENT_HOVER,
+            command=lambda: (win.destroy(), self._activate_usb_mode()),
+        ).pack(side="left")
+
+        ctk.CTkButton(
+            row,
+            text="Cerrar",
+            fg_color="transparent",
+            border_color=C_BORDER,
+            border_width=1,
+            text_color=C_TEXT,
+            hover_color=C_CARD_INNER,
+            command=win.destroy,
+        ).pack(side="right")
 
     def _toggle_theme(self) -> None:
         new_mode = "dark" if ctk.get_appearance_mode().lower() == "light" else "light"
@@ -689,7 +885,7 @@ class LanAudioApp(ctk.CTk):
     def _show_vbcable_help(self) -> None:
         win = ctk.CTkToplevel(self)
         win.title("Configurar micrófono virtual (VB-Cable)")
-        win.geometry("460x280")
+        win.geometry("460x270")
         win.resizable(False, False)
         win.configure(fg_color=C_CARD)
         win.transient(self)
@@ -706,8 +902,8 @@ class LanAudioApp(ctk.CTk):
 
         steps = (
             "1. Instala VB-Cable (driver gratuito de audio virtual para Windows).\n"
-            "2. Reinicia o pulsa '↻ Actualizar' y selecciona 'CABLE Input' en\n"
-            "   el menú 'Recibir entrada de micrófono'.\n"
+            "2. Pulsa '↻ Actualizar' y selecciona 'CABLE Input' en el menú\n"
+            "   'Recibir entrada de micrófono'.\n"
             "3. En Discord, Zoom, OBS o Windows, elige 'CABLE Output' como\n"
             "   tu dispositivo de entrada (micrófono)."
         )
@@ -793,12 +989,7 @@ class LanAudioApp(ctk.CTk):
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Salir", self._tray_quit),
         )
-        self.tray_icon = pystray.Icon(
-            APP_NAME,
-            load_tray_image(),
-            "LAN Audio Stream",
-            menu,
-        )
+        self.tray_icon = pystray.Icon(APP_NAME, load_tray_image(), "LAN Audio Stream", menu)
         threading.Thread(target=self.tray_icon.run, daemon=True).start()
 
     def _tray_show_window(self, icon=None, item=None) -> None:
@@ -826,6 +1017,7 @@ class LanAudioApp(ctk.CTk):
         if self.exiting:
             return
         self.exiting = True
+        self._pending_hot_restart = False
         self._persist_current_config()
         self._stop_server()
         if self.tray_icon is not None:
@@ -840,8 +1032,9 @@ class LanAudioApp(ctk.CTk):
         enabled = bool(self.var_autostart.get())
         ok = set_autostart_enabled(enabled)
         if ok:
-            state_txt = "activado" if enabled else "desactivado"
-            self._append_log(f"Inicio automatico con Windows {state_txt}.")
+            self._append_log(
+                f"Inicio automatico con Windows {'activado' if enabled else 'desactivado'}."
+            )
         else:
             self.var_autostart.set(not enabled)
             self._append_log("[!] No se pudo actualizar el inicio automatico en Windows.")
@@ -857,6 +1050,9 @@ class LanAudioApp(ctk.CTk):
         data = {
             "theme": self.config_data.get("theme", ctk.get_appearance_mode().lower()),
             "mode": self.var_mode.get(),
+            "compress": bool(self.var_compress.get()),
+            "auto_mute": bool(self.var_automute.get()),
+            "mic_gain": round(float(self.slider_mic_gain.get()), 2),
             "pc_name": self.entry_name.get().strip() or socket.gethostname(),
             "port": port,
             "bind_ip": bind_ip,
@@ -881,21 +1077,21 @@ class LanAudioApp(ctk.CTk):
 
     def _append_log(self, message: str) -> None:
         ts = time.strftime("%H:%M:%S")
-        line = f"[{ts}] {message}\n"
-        self.log_lines.append(line)
         self.txt_log.configure(state="normal")
-        self.txt_log.insert("end", line)
+        self.txt_log.insert("end", f"[{ts}] {message}\n")
         self.txt_log.see("end")
         self.txt_log.configure(state="disabled")
 
     def _refresh_devices(self) -> None:
         ips = get_local_ips()
         self.primary_ip = ips[0]
+        usb_ip = detect_usb_tethering_ip()
         self.ip_map.clear()
         ip_labels = [f"{self.primary_ip}  (Todas las interfaces)"]
         self.ip_map[ip_labels[0]] = "0.0.0.0"
         for ip in ips:
-            lbl = f"{ip}  (Solo esta interfaz)"
+            tag = "USB" if ip == usb_ip else "Solo esta interfaz"
+            lbl = f"{ip}  ({tag})"
             ip_labels.append(lbl)
             self.ip_map[lbl] = ip
 
@@ -957,18 +1153,9 @@ class LanAudioApp(ctk.CTk):
             f"Dispositivos actualizados: {len(lb_labels)} loopback, {len(out_labels)} salidas."
         )
 
-    def _set_inputs_enabled(self, enabled: bool) -> None:
-        state_entry = "normal" if enabled else "disabled"
-        state_combo = "readonly" if enabled else "disabled"
-        self.combo_ip.configure(state=state_combo)
-        self.entry_name.configure(state=state_entry)
-        self.entry_port.configure(state=state_entry)
-        self.combo_loopback.configure(state=state_combo)
-        self.combo_mic_out.configure(state=state_combo)
-        self.btn_refresh.configure(state=state_entry)
-
     def _toggle_server(self) -> None:
         if self.is_running:
+            self._pending_hot_restart = False
             self._stop_server()
         else:
             self._start_server()
@@ -993,7 +1180,8 @@ class LanAudioApp(ctk.CTk):
         self._persist_current_config()
 
         self.is_running = True
-        self._set_inputs_enabled(False)
+        self.entry_name.configure(state="disabled")
+        self.entry_port.configure(state="disabled")
         self.btn_toggle.configure(
             text="DETENER SERVIDOR",
             fg_color=C_DANGER,
@@ -1011,8 +1199,13 @@ class LanAudioApp(ctk.CTk):
             mic_output_index=out_idx,
             name=name,
             bind_ip=bind_ip,
+            mode=self.var_mode.get(),
+            compress=bool(self.var_compress.get()),
+            mic_gain=float(self.slider_mic_gain.get()),
+            auto_mute=bool(self.var_automute.get()),
             on_log=lambda msg: self.after(0, self._append_log, msg),
             on_clients_changed=lambda clients: self.after(0, self._on_clients_changed, clients),
+            on_levels=lambda pc, mic: self.after(0, self._on_levels, pc, mic),
             on_stopped=lambda err: self.after(0, self._on_server_stopped, err),
         )
         self.server.start_background()
@@ -1044,8 +1237,17 @@ class LanAudioApp(ctk.CTk):
         self.server = None
         if self.exiting:
             return
-        self._set_inputs_enabled(True)
+        self.vu_pc.set(0)
+        self.vu_mic.set(0)
+        self.entry_name.configure(state="normal")
+        self.entry_port.configure(state="normal")
         self._render_clients([])
+
+        if self._pending_hot_restart:
+            self._pending_hot_restart = False
+            self.after(200, self._start_server)
+            return
+
         self.btn_toggle.configure(
             text="INICIAR SERVIDOR",
             fg_color=C_ACCENT,

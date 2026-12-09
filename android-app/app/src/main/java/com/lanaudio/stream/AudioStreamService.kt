@@ -55,6 +55,8 @@ data class StreamState(
     val packetsReceived: Long = 0,
     val packetsLost: Long = 0,
     val micPacketsSent: Long = 0,
+    val audioLevel: Int = 0,
+    val codecLabel: String = "PCM 16-bit",
     val errorMessage: String? = null
 )
 
@@ -361,6 +363,7 @@ class AudioStreamService : Service() {
             }
 
             val buffer = ByteArray(4096)
+            val decodedPcm = ByteArray(8192)
             var currentRate = 0
             var currentChannels = 0
             var expectedSeq = -1L
@@ -368,6 +371,8 @@ class AudioStreamService : Service() {
             var packetsLost = 0L
             var lastUiUpdate = 0L
             var lastPacketMs = 0L
+            var lastLevel = 0
+            var codecLabel = "PCM 16-bit"
             var isConnected = false
 
             while (running.get() && !socket.isClosed) {
@@ -406,14 +411,40 @@ class AudioStreamService : Service() {
                             expectedSeq = (header.sequence + 1) and 0xFFFFFFFFL
                             packetsReceived++
 
-                            val pcmLength = packet.length - AudioProtocol.HEADER_SIZE
-                            if (pcmLength > 0) {
-                                audioTrackRef.get()?.write(
-                                    packet.data,
-                                    AudioProtocol.HEADER_SIZE,
-                                    pcmLength,
-                                    AudioTrack.WRITE_NON_BLOCKING
-                                )
+                            val payloadLength = packet.length - AudioProtocol.HEADER_SIZE
+                            if (payloadLength > 0) {
+                                if (header.bitsPerSample == 4) {
+                                    codecLabel = "ADPCM 4:1"
+                                    val decBytes = ImaAdpcm.decode(
+                                        packet.data,
+                                        AudioProtocol.HEADER_SIZE,
+                                        payloadLength,
+                                        header.channels,
+                                        decodedPcm
+                                    )
+                                    if (decBytes > 0) {
+                                        lastLevel = ImaAdpcm.computePeakPercent(decodedPcm, 0, decBytes)
+                                        audioTrackRef.get()?.write(
+                                            decodedPcm,
+                                            0,
+                                            decBytes,
+                                            AudioTrack.WRITE_NON_BLOCKING
+                                        )
+                                    }
+                                } else {
+                                    codecLabel = "PCM 16-bit"
+                                    lastLevel = ImaAdpcm.computePeakPercent(
+                                        packet.data,
+                                        AudioProtocol.HEADER_SIZE,
+                                        payloadLength
+                                    )
+                                    audioTrackRef.get()?.write(
+                                        packet.data,
+                                        AudioProtocol.HEADER_SIZE,
+                                        payloadLength,
+                                        AudioTrack.WRITE_NON_BLOCKING
+                                    )
+                                }
                             }
                         }
                     }
@@ -436,8 +467,9 @@ class AudioStreamService : Service() {
                 }
 
                 val now = System.currentTimeMillis()
-                if (now - lastUiUpdate >= 400L) {
+                if (now - lastUiUpdate >= 150L) {
                     lastUiUpdate = now
+                    if (now - lastPacketMs > 300L) lastLevel = 0
                     val sent = micSentCounter.get()
                     _state.value = StreamState(
                         status = if (isConnected) ConnectionStatus.CONNECTED else ConnectionStatus.CONNECTING,
@@ -450,7 +482,9 @@ class AudioStreamService : Service() {
                         channels = if (currentChannels > 0) currentChannels else AudioProtocol.MIC_CHANNELS,
                         packetsReceived = packetsReceived,
                         packetsLost = packetsLost,
-                        micPacketsSent = sent
+                        micPacketsSent = sent,
+                        audioLevel = lastLevel,
+                        codecLabel = codecLabel
                     )
                 }
             }

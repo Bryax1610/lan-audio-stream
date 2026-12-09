@@ -14,6 +14,7 @@ import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -55,11 +56,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val savedDark = getSharedPreferences("lan_audio_prefs", Context.MODE_PRIVATE)
+            .getBoolean("dark_mode", false)
+        AppCompatDelegate.setDefaultNightMode(
+            if (savedDark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+        )
+
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
         binding.tvTitle.text = "${getString(R.string.app_name)} v${BuildConfig.VERSION_NAME}"
+        binding.btnThemeToggle.text = if (savedDark) "Claro" else "Oscuro"
 
         requestNotificationPermissionIfNeeded()
 
@@ -80,6 +88,14 @@ class MainActivity : AppCompatActivity() {
             else -> R.id.btnBufNormal
         }
         binding.toggleBuffer.check(checkedBufId)
+
+        binding.btnThemeToggle.setOnClickListener {
+            val nextDark = !prefs.getBoolean("dark_mode", false)
+            prefs.edit().putBoolean("dark_mode", nextDark).apply()
+            AppCompatDelegate.setDefaultNightMode(
+                if (nextDark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+            )
+        }
 
         binding.btnToggleConnect.setOnClickListener {
             val current = AudioStreamService.state.value.status
@@ -129,6 +145,10 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().putInt("buffer_multiplier", mult).apply()
         }
 
+        binding.btnUsbTether.setOnClickListener {
+            openUsbTetheringSettings()
+        }
+
         binding.btnBattery.setOnClickListener {
             openBatteryOptimizationSettings()
         }
@@ -162,6 +182,21 @@ class MainActivity : AppCompatActivity() {
         }
 
         checkForUpdates(manual = false)
+    }
+
+    private fun openUsbTetheringSettings() {
+        try {
+            val intent = Intent().apply {
+                setClassName("com.android.settings", "com.android.settings.TetherSettings")
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+            } catch (_: Exception) {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            }
+        }
     }
 
     private fun updateLoudnessLabel(mb: Int) {
@@ -278,7 +313,6 @@ class MainActivity : AppCompatActivity() {
         }
         ContextCompat.startForegroundService(this, intent)
 
-        // Aplica el nivel de Loudness Enhancer guardado al conectar
         val savedLoudness = binding.sliderLoudness.value.toInt()
         if (savedLoudness > 0) {
             startService(
@@ -312,11 +346,14 @@ class MainActivity : AppCompatActivity() {
                 binding.tvStatus.text = getString(R.string.status_disconnected)
                 binding.btnToggleConnect.text = getString(R.string.btn_connect)
                 binding.tvStats.visibility = View.GONE
+                binding.vuMeter.visibility = View.GONE
+                binding.vuMeter.progress = 0
             }
             ConnectionStatus.CONNECTING -> {
                 binding.tvStatus.text = "${getString(R.string.status_connecting)} (${state.host}:${state.port})"
                 binding.btnToggleConnect.text = getString(R.string.btn_disconnect)
                 binding.tvStats.visibility = View.GONE
+                binding.vuMeter.visibility = View.GONE
             }
             ConnectionStatus.CONNECTED -> {
                 val modeText = when {
@@ -324,13 +361,20 @@ class MainActivity : AppCompatActivity() {
                     state.enableMic -> "Microfono -> PC"
                     else -> "PC -> Telefono"
                 }
-                binding.tvStatus.text = "${getString(R.string.status_connected)} a ${state.host}:${state.port} ($modeText)"
+                binding.tvStatus.text = "${getString(R.string.status_connected)} a ${state.host} ($modeText)"
                 binding.btnToggleConnect.text = getString(R.string.btn_disconnect)
                 binding.tvStats.visibility = View.VISIBLE
 
+                if (state.enableSpeaker) {
+                    binding.vuMeter.visibility = View.VISIBLE
+                    binding.vuMeter.setProgressCompat(state.audioLevel, true)
+                } else {
+                    binding.vuMeter.visibility = View.GONE
+                }
+
                 val lines = mutableListOf<String>()
                 if (state.enableSpeaker) {
-                    lines.add("PC -> Tel: ${state.sampleRate} Hz, ${state.channels} ch | Recibidos: ${state.packetsReceived} | Perdidos: ${state.packetsLost}")
+                    lines.add("PC -> Tel: ${state.sampleRate} Hz, ${state.channels} ch (${state.codecLabel}) | Rx: ${state.packetsReceived} | Perdidos: ${state.packetsLost}")
                 }
                 if (state.enableMic) {
                     lines.add("Tel -> PC: ${AudioProtocol.MIC_SAMPLE_RATE} Hz, mono | Enviados: ${state.micPacketsSent}")
