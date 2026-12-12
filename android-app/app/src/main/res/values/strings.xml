@@ -1,25 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LAN Audio Stream</string>
-    <string name="status_disconnected">Desconectado</string>
-    <string name="status_connecting">Conectando…</string>
-    <string name="status_connected">Conectado</string>
-    <string name="btn_connect">Conectar</string>
-    <string name="btn_disconnect">Desconectar</string>
-    <string name="btn_refresh">Buscar PCs</string>
-    <string name="hint_ip">IP de la PC (ej. 192.168.1.10)</string>
-    <string name="hint_port">Puerto UDP</string>
-    <string name="label_discovered">PCs encontradas en la red Wi-Fi</string>
-    <string name="label_no_servers">Buscando servidores en tu red local…</string>
-    <string name="label_volume">Volumen de audio recibido (PC → Teléfono)</string>
-    <string name="label_loudness">Amplificador de volumen (Loudness Enhancer): +0 dB</string>
-    <string name="label_buffer">Modo de buffer / latencia</string>
-    <string name="buffer_low">Baja latencia</string>
-    <string name="buffer_normal">Equilibrado</string>
-    <string name="buffer_stable">Estable Wi-Fi</string>
-    <string name="label_directions">Direcciones de audio</string>
-    <string name="switch_speaker">Escuchar PC en el teléfono (PC → Teléfono)</string>
-    <string name="switch_mic">Usar micrófono del teléfono (Teléfono → PC)</string>
-    <string name="btn_battery">Evitar ahorro de batería</string>
-    <string name="btn_check_update">Buscar actualizaciones</string>
+    <string name="status_disconnected">◇  Sin vínculo activo</string>
+    <string name="status_connecting">✦  Estableciendo vínculo…</string>
+    <string name="status_connected">✦  Vínculo activo</string>
+    <string name="btn_connect">VINCULAR AHORA</string>
+    <string name="btn_disconnect">CERRAR VÍNCULO</string>
+    <string name="btn_refresh">↻ Buscar</string>
+    <string name="hint_ip">IP de la PC (ej. 192.168.68.111)</string>
+    <string name="hint_port">Puerto</string>
+    <string name="label_discovered">✦  2. TOCA TU PC PARA CONECTAR</string>
+    <string name="label_no_servers">Buscando tu PC en la misma red Wi-Fi…</string>
+    <string name="label_volume">Volumen de escucha</string>
+    <string name="label_loudness">Amplificador extra: +0 dB</string>
+    <string name="label_buffer">Estabilidad de red</string>
+    <string name="buffer_low">Rápido</string>
+    <string name="buffer_normal">Normal</string>
+    <string name="buffer_stable">Estable</string>
 </resources>

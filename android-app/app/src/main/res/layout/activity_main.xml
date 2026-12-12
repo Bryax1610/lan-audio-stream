@@ -3,56 +3,47 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="#0B090A"
     android:orientation="vertical">
 
-    <!-- Barra superior azul estilo v3.0 -->
+    <!-- Cabecera gotica en obsidiana y oro envejecido -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="#0284C7"
+        android:background="#120D0F"
         android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="18dp"
-        android:paddingTop="14dp"
-        android:paddingEnd="14dp"
+        android:orientation="vertical"
+        android:paddingStart="20dp"
+        android:paddingTop="16dp"
+        android:paddingEnd="20dp"
         android:paddingBottom="14dp">
 
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                android:id="@+id/tvTitle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/app_name"
-                android:textColor="#FFFFFF"
-                android:textSize="20sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/tvStatus"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:text="@string/status_disconnected"
-                android:textColor="#E0F2FE"
-                android:textSize="13sp" />
-        </LinearLayout>
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnThemeToggle"
-            style="@style/Widget.Material3.Button.TonalButton"
+        <TextView
+            android:id="@+id/tvTitle"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:text="Oscuro"
-            android:textSize="12sp"
-            app:cornerRadius="10dp" />
+            android:layout_height="wrap_content"
+            android:fontFamily="serif"
+            android:letterSpacing="0.04"
+            android:text="❖  LAN AUDIO STREAM"
+            android:textColor="#E4C47A"
+            android:textSize="19sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/status_disconnected"
+            android:textColor="#9A8C7B"
+            android:textSize="13sp" />
     </LinearLayout>
+
+    <!-- Regla dorada -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="2dp"
+        android:background="#8A6B32" />
 
     <ScrollView
         android:layout_width="match_parent"
@@ -64,16 +55,18 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:padding="16dp">
+            android:padding="18dp">
 
             <!-- Banner de actualizacion -->
             <com.google.android.material.card.MaterialCardView
                 android:id="@+id/cardUpdate"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="12dp"
+                android:layout_marginBottom="14dp"
                 android:visibility="gone"
-                app:cardCornerRadius="12dp"
+                app:cardBackgroundColor="#221619"
+                app:cardCornerRadius="10dp"
+                app:strokeColor="#C8A252"
                 app:strokeWidth="1dp">
 
                 <LinearLayout
@@ -88,23 +81,136 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
+                        android:textColor="#E4C47A"
                         android:textStyle="bold" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnDownloadUpdate"
-                        style="@style/Widget.Material3.Button.TonalButton"
                         android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Descargar" />
+                        android:layout_height="38dp"
+                        android:backgroundTint="#C8A252"
+                        android:text="Descargar"
+                        android:textColor="#120D0E"
+                        android:textSize="12sp" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
-            <!-- Tarjeta Conexion + Medidor VU -->
+            <!-- PASO 1: MODO -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="serif"
+                android:text="✦  1. ¿QUÉ FUNCIÓN NECESITAS?"
+                android:textColor="#C8A252"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
             <com.google.android.material.card.MaterialCardView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                app:cardCornerRadius="14dp"
-                app:cardElevation="1dp"
+                android:layout_marginTop="8dp"
+                app:cardBackgroundColor="#161114"
+                app:cardCornerRadius="10dp"
+                app:cardElevation="0dp"
+                app:strokeColor="#4A3923"
+                app:strokeWidth="1dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="14dp">
+
+                    <com.google.android.material.button.MaterialButtonToggleGroup
+                        android:id="@+id/toggleMode"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        app:selectionRequired="true"
+                        app:singleSelection="true">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnModeMic"
+                            style="?attr/materialButtonOutlinedStyle"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="🎙 Micro"
+                            android:textColor="#EAE0D0"
+                            android:textSize="12sp"
+                            app:strokeColor="#6E552B" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnModeSpeaker"
+                            style="?attr/materialButtonOutlinedStyle"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="🔊 Altavoz"
+                            android:textColor="#EAE0D0"
+                            android:textSize="12sp"
+                            app:strokeColor="#6E552B" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnModeDuplex"
+                            style="?attr/materialButtonOutlinedStyle"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="⇄ Ambos"
+                            android:textColor="#EAE0D0"
+                            android:textSize="12sp"
+                            app:strokeColor="#6E552B" />
+                    </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                    <TextView
+                        android:id="@+id/tvModeHint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="Usa tu teléfono como micrófono inalámbrico para Discord o juegos."
+                        android:textColor="#9A8C7B"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- PASO 2: CONECTAR EN UN TOQUE -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:fontFamily="serif"
+                    android:text="@string/label_discovered"
+                    android:textColor="#C8A252"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnRefresh"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="@string/btn_refresh"
+                    android:textColor="#E4C47A"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <com.google.android.material.card.MaterialCardView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                app:cardBackgroundColor="#161114"
+                app:cardCornerRadius="10dp"
+                app:cardElevation="0dp"
+                app:strokeColor="#4A3923"
                 app:strokeWidth="1dp">
 
                 <LinearLayout
@@ -114,57 +220,31 @@
                     android:padding="16dp">
 
                     <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Conexión con la PC"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-
-                    <LinearLayout
+                        android:id="@+id/tvNoServers"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="horizontal">
+                        android:text="@string/label_no_servers"
+                        android:textColor="#9A8C7B"
+                        android:textSize="12sp" />
 
-                        <com.google.android.material.textfield.TextInputLayout
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginEnd="8dp"
-                            android:layout_weight="2"
-                            android:hint="@string/hint_ip">
-
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/etIp"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:inputType="textUri"
-                                android:singleLine="true" />
-                        </com.google.android.material.textfield.TextInputLayout>
-
-                        <com.google.android.material.textfield.TextInputLayout
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:hint="@string/hint_port">
-
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/etPort"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:inputType="number"
-                                android:singleLine="true"
-                                android:text="55555" />
-                        </com.google.android.material.textfield.TextInputLayout>
-                    </LinearLayout>
+                    <LinearLayout
+                        android:id="@+id/containerServers"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnToggleConnect"
                         android:layout_width="match_parent"
-                        android:layout_height="50dp"
-                        android:layout_marginTop="14dp"
+                        android:layout_height="52dp"
+                        android:layout_marginTop="12dp"
+                        android:backgroundTint="#C8A252"
+                        android:fontFamily="serif"
                         android:text="@string/btn_connect"
-                        android:textSize="15sp"
-                        app:cornerRadius="10dp" />
+                        android:textColor="#120D0E"
+                        android:textSize="14sp"
+                        android:textStyle="bold"
+                        app:cornerRadius="8dp" />
 
                     <com.google.android.material.progressindicator.LinearProgressIndicator
                         android:id="@+id/vuMeter"
@@ -174,7 +254,8 @@
                         android:max="100"
                         android:progress="0"
                         android:visibility="gone"
-                        app:indicatorColor="#0284C7"
+                        app:indicatorColor="#E4C47A"
+                        app:trackColor="#0F0C0E"
                         app:trackCornerRadius="4dp"
                         app:trackThickness="6dp" />
 
@@ -184,216 +265,250 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:fontFamily="monospace"
+                        android:textColor="#D8B96E"
                         android:textSize="11sp"
                         android:visibility="gone" />
-                </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
 
-            <!-- Tarjeta Direcciones de Audio -->
-            <com.google.android.material.card.MaterialCardView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                app:cardCornerRadius="14dp"
-                app:cardElevation="1dp"
-                app:strokeWidth="1dp">
+                    <!-- Desplegable IP manual / USB -->
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnToggleManual"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="36dp"
+                        android:layout_marginTop="6dp"
+                        android:gravity="start|center_vertical"
+                        android:text="▸  Conectar por Cable USB o escribir IP manual"
+                        android:textAllCaps="false"
+                        android:textColor="#9A8C7B"
+                        android:textSize="12sp" />
 
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="16dp">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/label_directions"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-
-                    <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/switchSpeaker"
+                    <LinearLayout
+                        android:id="@+id/layoutManualIp"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="6dp"
-                        android:checked="true"
-                        android:text="@string/switch_speaker" />
+                        android:orientation="vertical"
+                        android:visibility="gone">
 
-                    <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/switchMic"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:checked="true"
-                        android:text="@string/switch_mic" />
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="8dp"
+                                android:layout_weight="2"
+                                android:hint="@string/hint_ip">
+
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/etIp"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:inputType="textUri"
+                                    android:singleLine="true"
+                                    android:textColor="#EAE0D0" />
+                            </com.google.android.material.textfield.TextInputLayout>
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:hint="@string/hint_port">
+
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/etPort"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:inputType="number"
+                                    android:singleLine="true"
+                                    android:text="55555"
+                                    android:textColor="#EAE0D0" />
+                            </com.google.android.material.textfield.TextInputLayout>
+                        </LinearLayout>
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnUsbTether"
+                            style="?attr/materialButtonOutlinedStyle"
+                            android:layout_width="match_parent"
+                            android:layout_height="40dp"
+                            android:layout_marginTop="8dp"
+                            android:text="⚡  Abrir ajustes de Anclaje por Cable USB"
+                            android:textAllCaps="false"
+                            android:textColor="#E4C47A"
+                            android:textSize="12sp"
+                            app:strokeColor="#6E552B" />
+                    </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
-            <!-- Tarjeta Controles de Audio -->
-            <com.google.android.material.card.MaterialCardView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                app:cardCornerRadius="14dp"
-                app:cardElevation="1dp"
-                app:strokeWidth="1dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="16dp">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/label_volume"
-                        android:textStyle="bold" />
-
-                    <com.google.android.material.slider.Slider
-                        android:id="@+id/sliderVolume"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:value="1.0"
-                        android:valueFrom="0.0"
-                        android:valueTo="1.0" />
-
-                    <TextView
-                        android:id="@+id/tvLoudness"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="@string/label_loudness"
-                        android:textStyle="bold" />
-
-                    <com.google.android.material.slider.Slider
-                        android:id="@+id/sliderLoudness"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:stepSize="100.0"
-                        android:value="0.0"
-                        android:valueFrom="0.0"
-                        android:valueTo="3000.0" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="@string/label_buffer"
-                        android:textStyle="bold" />
-
-                    <com.google.android.material.button.MaterialButtonToggleGroup
-                        android:id="@+id/toggleBuffer"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        app:selectionRequired="true"
-                        app:singleSelection="true">
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnBufLow"
-                            style="?attr/materialButtonOutlinedStyle"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="@string/buffer_low"
-                            android:textSize="11sp" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnBufNormal"
-                            style="?attr/materialButtonOutlinedStyle"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="@string/buffer_normal"
-                            android:textSize="11sp" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnBufStable"
-                            style="?attr/materialButtonOutlinedStyle"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="@string/buffer_stable"
-                            android:textSize="11sp" />
-                    </com.google.android.material.button.MaterialButtonToggleGroup>
-                </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
-
-            <!-- PCs descubiertas -->
+            <!-- PASO 3 (CONTEXTUAL): AJUSTES DE ALTAVOZ (oculto si solo usa Microfono) -->
             <LinearLayout
+                android:id="@+id/sectionPlaybackControls"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:layout_marginTop="18dp"
+                android:orientation="vertical">
 
                 <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="@string/label_discovered"
-                    android:textSize="15sp"
-                    android:textStyle="bold" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnRefresh"
-                    style="@style/Widget.Material3.Button.TextButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="@string/btn_refresh" />
+                    android:fontFamily="serif"
+                    android:text="✦  3. AJUSTES DE SONIDO RECIBIDO"
+                    android:textColor="#C8A252"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.card.MaterialCardView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    app:cardBackgroundColor="#161114"
+                    app:cardCornerRadius="10dp"
+                    app:cardElevation="0dp"
+                    app:strokeColor="#4A3923"
+                    app:strokeWidth="1dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:padding="16dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/label_volume"
+                            android:textColor="#EAE0D0"
+                            android:textStyle="bold" />
+
+                        <com.google.android.material.slider.Slider
+                            android:id="@+id/sliderVolume"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:value="1.0"
+                            android:valueFrom="0.0"
+                            android:valueTo="1.0"
+                            app:thumbColor="#E4C47A"
+                            app:trackColorActive="#C8A252"
+                            app:trackColorInactive="#2A1F12" />
+
+                        <TextView
+                            android:id="@+id/tvLoudness"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="@string/label_loudness"
+                            android:textColor="#EAE0D0"
+                            android:textStyle="bold" />
+
+                        <com.google.android.material.slider.Slider
+                            android:id="@+id/sliderLoudness"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:stepSize="100.0"
+                            android:value="0.0"
+                            android:valueFrom="0.0"
+                            android:valueTo="3000.0"
+                            app:thumbColor="#E4C47A"
+                            app:trackColorActive="#9E1B24"
+                            app:trackColorInactive="#2A1014" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="@string/label_buffer"
+                            android:textColor="#EAE0D0"
+                            android:textStyle="bold" />
+
+                        <com.google.android.material.button.MaterialButtonToggleGroup
+                            android:id="@+id/toggleBuffer"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            app:selectionRequired="true"
+                            app:singleSelection="true">
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnBufLow"
+                                style="?attr/materialButtonOutlinedStyle"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="@string/buffer_low"
+                                android:textColor="#EAE0D0"
+                                android:textSize="11sp"
+                                app:strokeColor="#6E552B" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnBufNormal"
+                                style="?attr/materialButtonOutlinedStyle"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="@string/buffer_normal"
+                                android:textColor="#EAE0D0"
+                                android:textSize="11sp"
+                                app:strokeColor="#6E552B" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnBufStable"
+                                style="?attr/materialButtonOutlinedStyle"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="@string/buffer_stable"
+                                android:textColor="#EAE0D0"
+                                android:textSize="11sp"
+                                app:strokeColor="#6E552B" />
+                        </com.google.android.material.button.MaterialButtonToggleGroup>
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
             </LinearLayout>
 
+            <!-- Ornamento inferior + Utilidades -->
             <TextView
-                android:id="@+id/tvNoServers"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:alpha="0.7"
-                android:text="@string/label_no_servers" />
+                android:layout_marginTop="20dp"
+                android:fontFamily="serif"
+                android:gravity="center"
+                android:text="───  ❖  ───"
+                android:textColor="#4A3923"
+                android:textSize="12sp" />
 
             <LinearLayout
-                android:id="@+id/containerServers"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:orientation="vertical" />
-
-            <!-- Utilidades: USB, Bateria, Actualizaciones -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
+                android:layout_marginTop="10dp"
                 android:orientation="horizontal">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnUsbTether"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
-                    android:layout_weight="1"
-                    android:text="Anclaje USB"
-                    android:textSize="11sp" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnBattery"
                     style="?attr/materialButtonOutlinedStyle"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="8dp"
                     android:layout_weight="1"
-                    android:text="Batería"
-                    android:textSize="11sp" />
+                    android:text="Sin límite de batería"
+                    android:textAllCaps="false"
+                    android:textColor="#9A8C7B"
+                    android:textSize="11sp"
+                    app:strokeColor="#4A3923" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnCheckUpdate"
                     style="?attr/materialButtonOutlinedStyle"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="38dp"
                     android:layout_weight="1"
-                    android:text="Actualizar"
-                    android:textSize="11sp" />
+                    android:text="Buscar actualización"
+                    android:textAllCaps="false"
+                    android:textColor="#9A8C7B"
+                    android:textSize="11sp"
+                    app:strokeColor="#4A3923" />
             </LinearLayout>
         </LinearLayout>
     </ScrollView>

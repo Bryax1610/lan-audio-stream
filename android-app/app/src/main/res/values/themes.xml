@@ -1,9 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.LanAudioStream" parent="Theme.Material3.DayNight.NoActionBar">
-        <item name="colorPrimary">#0284C7</item>
-        <item name="colorOnPrimary">#FFFFFF</item>
-        <item name="colorSecondary">#0EA5E9</item>
-        <item name="android:statusBarColor">#0284C7</item>
+    <style name="Theme.LanAudioStream" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#C8A252</item>
+        <item name="colorOnPrimary">#120D0E</item>
+        <item name="colorPrimaryContainer">#2A1F12</item>
+        <item name="colorOnPrimaryContainer">#E4C47A</item>
+        <item name="colorSecondary">#9E1B24</item>
+        <item name="colorOnSecondary">#EAE0D0</item>
+        <item name="colorSurface">#161114</item>
+        <item name="colorOnSurface">#EAE0D0</item>
+        <item name="colorOutline">#4A3923</item>
+        <item name="android:windowBackground">#0B090A</item>
+        <item name="android:statusBarColor">#120D0F</item>
+        <item name="android:navigationBarColor">#0B090A</item>
     </style>
 </resources>
