@@ -35,7 +35,7 @@ from server import (
 )
 
 APP_NAME = "LanAudioStream"
-APP_VERSION = "3.1.0"
+APP_VERSION = "3.1.1"
 RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 # Paleta gotica barroca inspirada en Blasphemous (Obsidiana, Oro envejecido, Carmesi, Marfil)

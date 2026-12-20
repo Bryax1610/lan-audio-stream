@@ -121,9 +121,14 @@ def get_default_mic_output(p: pyaudio.PyAudio, requested_index: Optional[int]) -
         return p.get_device_info_by_index(requested_index)
 
     _, outputs = list_audio_devices(p)
+    # 1. Priorizar explicitamente 'CABLE Input' estandar (evitando 'CABLE In 16ch')
     for dev in outputs:
         name_lower = dev["name"].lower()
-        if "cable input" in name_lower or "vb-audio" in name_lower or "virtual mic" in name_lower:
+        if "cable input" in name_lower and "16ch" not in name_lower:
+            return dev
+    for dev in outputs:
+        name_lower = dev["name"].lower()
+        if ("vb-audio" in name_lower or "virtual mic" in name_lower) and "16ch" not in name_lower:
             return dev
 
     wasapi_info = p.get_host_api_info_by_type(pyaudio.paWASAPI)
@@ -207,8 +212,35 @@ class PcSpeakerAutoMuter:
                 self.muted_by_us = False
 
 
+def resample_mono_pcm16(pcm: bytes, src_rate: int, dst_rate: int) -> bytes:
+    """Remuestreo lineal ligero para PCM 16-bit mono cuando difieren las frecuencias."""
+    if src_rate == dst_rate or src_rate <= 0 or dst_rate <= 0 or len(pcm) < 4:
+        return pcm
+    import array
+
+    src = array.array("h")
+    src.frombytes(pcm[: len(pcm) - (len(pcm) % 2)])
+    n_src = len(src)
+    n_dst = max(1, int(round(n_src * dst_rate / src_rate)))
+    dst = array.array("h", [0]) * n_dst
+    ratio = (n_src - 1) / max(1, n_dst - 1)
+    for i in range(n_dst):
+        pos = i * ratio
+        idx = int(pos)
+        if idx >= n_src - 1:
+            dst[i] = src[n_src - 1]
+        else:
+            frac = pos - idx
+            dst[i] = int(src[idx] * (1.0 - frac) + src[idx + 1] * frac)
+    return dst.tobytes()
+
+
 class MicOutputPlayer:
-    """Reproduce en un dispositivo de salida de Windows el audio recibido desde el telefono."""
+    """Reproduce en un dispositivo de salida de Windows el audio recibido desde el telefono.
+
+    IMPORTANTE: Abre el stream WASAPI en el mismo hilo donde se inicializo PyAudio (COM),
+    evitando el error [Errno -9999] CO_E_NOTINITIALIZED al recibir paquetes desde otro hilo.
+    """
 
     def __init__(
         self,
@@ -220,48 +252,50 @@ class MicOutputPlayer:
         self.device = device
         self.log = log_fn
         self.out_channels = min(int(device["maxOutputChannels"]), 2)
+        self.target_rate = int(device["defaultSampleRate"]) or 48000
         self.stream: Optional[pyaudio.Stream] = None
-        self.current_rate = 0
-        self.queue: collections.deque[bytes] = collections.deque(maxlen=25)
+        self.byte_buf = bytearray()
         self.lock = threading.Lock()
         self.active = False
+        self.buffering = True
 
-    def feed(self, pcm: bytes, sample_rate: int, channels: int, gain: float = 1.0) -> float:
-        gained = apply_gain_pcm16(pcm, gain)
-        level = compute_peak_level_pcm16(gained)
-        with self.lock:
-            if self.stream is None or self.current_rate != sample_rate:
-                self._open_stream(sample_rate)
-            converted = convert_channels_pcm16(gained, channels, self.out_channels)
-            self.queue.append(converted)
-        return level
+        bytes_per_sec = self.target_rate * self.out_channels * 2
+        self.prebuffer_bytes = int(bytes_per_sec * 0.030)  # 30 ms anti-jitter
+        self.max_buffer_bytes = int(bytes_per_sec * 0.180)  # tope 180 ms baja latencia
 
-    def _open_stream(self, sample_rate: int) -> None:
-        self._close_stream_unlocked()
-        self.current_rate = sample_rate
-        frames_per_buffer = max(240, int(sample_rate * 0.010))
+        self._open_stream_on_init_thread()
+
+    def _open_stream_on_init_thread(self) -> None:
+        frames_per_buffer = max(240, int(self.target_rate * 0.010))
 
         def callback(in_data, frame_count, time_info, status):
             bytes_needed = frame_count * self.out_channels * 2
-            buf = bytearray()
-            while len(buf) < bytes_needed and self.queue:
-                chunk = self.queue.popleft()
-                if len(buf) + len(chunk) <= bytes_needed:
-                    buf.extend(chunk)
+            with self.lock:
+                if self.buffering:
+                    if len(self.byte_buf) >= self.prebuffer_bytes:
+                        self.buffering = False
+                    else:
+                        return (b"\x00" * bytes_needed, pyaudio.paContinue)
+
+                avail = len(self.byte_buf)
+                if avail >= bytes_needed:
+                    out = bytes(self.byte_buf[:bytes_needed])
+                    del self.byte_buf[:bytes_needed]
+                    return (out, pyaudio.paContinue)
+
+                if avail > 0:
+                    out = bytes(self.byte_buf) + (b"\x00" * (bytes_needed - avail))
+                    self.byte_buf.clear()
                 else:
-                    take = bytes_needed - len(buf)
-                    buf.extend(chunk[:take])
-                    self.queue.appendleft(chunk[take:])
-                    break
-            if len(buf) < bytes_needed:
-                buf.extend(b"\x00" * (bytes_needed - len(buf)))
-            return (bytes(buf), pyaudio.paContinue)
+                    out = b"\x00" * bytes_needed
+                self.buffering = True
+                return (out, pyaudio.paContinue)
 
         try:
             self.stream = self.pa.open(
                 format=pyaudio.paInt16,
                 channels=self.out_channels,
-                rate=sample_rate,
+                rate=self.target_rate,
                 output=True,
                 output_device_index=self.device["index"],
                 frames_per_buffer=frames_per_buffer,
@@ -270,15 +304,39 @@ class MicOutputPlayer:
             self.stream.start_stream()
             self.active = True
             self.log(
-                f"[MIC] Reproduciendo microfono del telefono en: "
-                f"[{self.device['index']}] {self.device['name']} ({sample_rate} Hz, {self.out_channels} ch)"
+                f"[MIC] Salida de microfono lista en: "
+                f"[{self.device['index']}] {self.device['name']} ({self.target_rate} Hz, {self.out_channels} ch)"
             )
         except Exception as exc:
-            self.log(f"[!] Error al abrir salida para microfono ({sample_rate} Hz): {exc}")
+            self.log(f"[!] Error al abrir salida para microfono ({self.target_rate} Hz): {exc}")
             self.stream = None
             self.active = False
 
-    def _close_stream_unlocked(self) -> None:
+    def feed(self, pcm: bytes, sample_rate: int, channels: int, gain: float = 1.0) -> float:
+        gained = apply_gain_pcm16(pcm, gain)
+        level = compute_peak_level_pcm16(gained)
+        if not self.active:
+            return level
+
+        mono_or_src = (
+            convert_channels_pcm16(gained, channels, 1)
+            if sample_rate != self.target_rate and channels != 1
+            else gained
+        )
+        if sample_rate != self.target_rate:
+            resampled = resample_mono_pcm16(mono_or_src, sample_rate, self.target_rate)
+            converted = convert_channels_pcm16(resampled, 1, self.out_channels)
+        else:
+            converted = convert_channels_pcm16(gained, channels, self.out_channels)
+
+        with self.lock:
+            if len(self.byte_buf) + len(converted) > self.max_buffer_bytes:
+                drop = (len(self.byte_buf) + len(converted)) - self.max_buffer_bytes
+                del self.byte_buf[:drop]
+            self.byte_buf.extend(converted)
+        return level
+
+    def close(self) -> None:
         if self.stream is not None:
             try:
                 self.stream.stop_stream()
@@ -287,11 +345,8 @@ class MicOutputPlayer:
                 pass
             self.stream = None
             self.active = False
-        self.queue.clear()
-
-    def close(self) -> None:
         with self.lock:
-            self._close_stream_unlocked()
+            self.byte_buf.clear()
 
 
 class BidirectionalAudioServer:
